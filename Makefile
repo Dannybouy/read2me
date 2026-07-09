@@ -1,4 +1,4 @@
-.PHONY: setup setup-extension setup-server dev dev-extension dev-server
+.PHONY: setup setup-extension setup-server dev dev-extension dev-server voice-proof voice-proof-smoke
 
 # Make does not load interactive shell rc files, so nvm/node may be missing.
 # Prefer nvm's Node 24+ (Vite 8 / Rolldown need ^20.19 || >=22.12).
@@ -24,3 +24,10 @@ dev-extension:
 
 dev-server:
 	cd apps/server && uv run uvicorn main:app --reload --host 127.0.0.1 --port 8000
+
+# M0 — synthesize candidate English voices to apps/server/samples/
+voice-proof:
+	cd apps/server && uv run python scripts/voice_proof.py
+
+voice-proof-smoke:
+	cd apps/server && uv run python scripts/voice_proof.py --smoke-only

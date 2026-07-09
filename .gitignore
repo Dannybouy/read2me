@@ -8,6 +8,7 @@ apps/server/.venv/
 apps/server/**/__pycache__/
 apps/server/**/*.egg-info/
 .python-version
+apps/server/samples/
 
 # OS / IDE
 .DS_Store
