@@ -1,0 +1,6 @@
+# Single-package project; required by pnpm 11 for non-auth settings.
+packages:
+  - "."
+
+# Vite 8 / Rolldown ship frequently; the default 24h gate blocks fresh installs.
+minimumReleaseAge: 0

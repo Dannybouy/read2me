@@ -1,0 +1,15 @@
+# Node
+apps/extension/node_modules/
+apps/extension/dist/
+.pnpm-store/
+
+# Python / uv
+apps/server/.venv/
+apps/server/**/__pycache__/
+apps/server/**/*.egg-info/
+.python-version
+
+# OS / IDE
+.DS_Store
+.env
+.env.*
