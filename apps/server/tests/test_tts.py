@@ -6,6 +6,7 @@ import asyncio
 import io
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -86,7 +87,80 @@ def test_tts_passes_explicit_voice(client) -> None:
         json={"text": "Hi", "voice": "am_michael"},
     )
     assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/wav")
     assert fake_engine.calls == [("Hi", "am_michael")]
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\n\t"])
+def test_tts_rejects_empty_or_whitespace_text(client, text: str) -> None:
+    test_client, fake_engine, _ = client
+    response = test_client.post("/tts", json={"text": text})
+    assert response.status_code == 422
+    assert "detail" in response.json()
+    assert fake_engine.calls == []
+
+
+def test_tts_rejects_text_over_5000_chars(client) -> None:
+    test_client, fake_engine, _ = client
+    response = test_client.post("/tts", json={"text": "x" * 5001})
+    assert response.status_code == 422
+    assert "detail" in response.json()
+    assert fake_engine.calls == []
+
+
+def test_tts_rejects_unknown_voice(client) -> None:
+    test_client, fake_engine, _ = client
+    response = test_client.post(
+        "/tts",
+        json={"text": "Hi", "voice": "not_a_real_voice"},
+    )
+    assert response.status_code == 422
+    assert "detail" in response.json()
+    assert fake_engine.calls == []
+
+
+def test_tts_synthesis_failure_returns_500(fake_engine: FakeEngine) -> None:
+    class BoomEngine(FakeEngine):
+        def synthesize(self, text: str, voice: str) -> SynthesisResult:
+            raise RuntimeError("kokoro blew up")
+
+    application = create_app(engine_factory=lambda: BoomEngine())
+    with TestClient(application) as test_client:
+        response = test_client.post("/tts", json={"text": "Hi"})
+
+    assert response.status_code == 500
+    assert "detail" in response.json()
+
+
+def test_tts_engine_unavailable_returns_503(fake_engine: FakeEngine) -> None:
+    application = create_app(engine_factory=lambda: fake_engine)
+
+    with TestClient(application) as test_client:
+        test_client.app.state.engine = None
+        response = test_client.post("/tts", json={"text": "Hi"})
+
+    assert response.status_code == 503
+    body = response.json()
+    assert "detail" in body
+
+
+def test_voice_constants_defined_once_in_engine() -> None:
+    import importlib.util
+
+    from engine import ALLOWED_VOICES, DEFAULT_VOICE
+    from main import TtsRequest
+
+    assert TtsRequest.model_fields["voice"].default == DEFAULT_VOICE
+    assert DEFAULT_VOICE in ALLOWED_VOICES
+
+    proof_path = Path(__file__).resolve().parents[1] / "scripts" / "voice_proof.py"
+    spec = importlib.util.spec_from_file_location("voice_proof", proof_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.run_batch.__defaults__[0] is ALLOWED_VOICES
+    assert module.smoke_check.__defaults__[0] is ALLOWED_VOICES
 
 
 def test_engine_dependency_can_be_overridden(fake_engine: FakeEngine) -> None:

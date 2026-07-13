@@ -12,7 +12,7 @@ import soundfile as sf
 # Allow `uv run python scripts/voice_proof.py` from apps/server/
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine import Engine
+from engine import ALLOWED_VOICES, DEFAULT_VOICE, Engine
 
 SAMPLE_TEXT = (
     "Read2Me is a local read-aloud tool that speaks web pages on your laptop. "
@@ -20,19 +20,8 @@ SAMPLE_TEXT = (
     "stays pleasant over a short paragraph."
 )
 
-# Launch default (M0 audition). M1 /tts should use this until overridden.
-DEFAULT_VOICE = "af_heart"
-
-# American English (lang_code='a') — mix of top-graded voices for audition.
-CANDIDATE_VOICES = (
-    DEFAULT_VOICE,
-    "af_bella",
-    "af_nicole",
-    "af_aoede",
-    "am_michael",
-    "am_fenrir",
-    "am_puck",
-)
+# Shared with POST /tts (engine.DEFAULT_VOICE is ALLOWED_VOICES[0]).
+assert DEFAULT_VOICE == ALLOWED_VOICES[0]
 
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "samples"
 
@@ -41,7 +30,7 @@ def _output_path(voice: str) -> Path:
     return OUTPUT_DIR / f"{voice}.wav"
 
 
-def run_batch(voices: tuple[str, ...] = CANDIDATE_VOICES) -> int:
+def run_batch(voices: tuple[str, ...] = ALLOWED_VOICES) -> int:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     written: list[tuple[str, Path, float]] = []
 
@@ -81,7 +70,7 @@ def run_batch(voices: tuple[str, ...] = CANDIDATE_VOICES) -> int:
     return smoke_check(voices)
 
 
-def smoke_check(voices: tuple[str, ...] = CANDIDATE_VOICES) -> int:
+def smoke_check(voices: tuple[str, ...] = ALLOWED_VOICES) -> int:
     """Fail if any expected sample is missing or empty."""
     missing: list[str] = []
     for voice in voices:

@@ -10,6 +10,18 @@ from kokoro import KPipeline
 
 SAMPLE_RATE = 24_000
 DEFAULT_VOICE = "af_heart"
+MAX_TEXT_LENGTH = 5_000
+
+# American English (lang_code='a') — M0 audition set; /tts allow-list.
+ALLOWED_VOICES: tuple[str, ...] = (
+    DEFAULT_VOICE,
+    "af_bella",
+    "af_nicole",
+    "af_aoede",
+    "am_michael",
+    "am_fenrir",
+    "am_puck",
+)
 
 
 @dataclass(frozen=True)
