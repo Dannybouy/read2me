@@ -70,7 +70,18 @@ def create_app(*, engine_factory: EngineFactory | None = None) -> FastAPI:
     def health() -> dict[str, bool]:
         return {"ok": True}
 
-    @application.post("/tts")
+    @application.post(
+        "/tts",
+        responses={
+            200: {
+                "content": {"audio/wav": {}},
+                "description": "Synthesized speech as 16-bit PCM WAV (mono, 24 kHz)",
+            },
+            422: {"description": "Invalid request body"},
+            503: {"description": "Engine not ready"},
+            500: {"description": "Unexpected synthesis failure"},
+        },
+    )
     async def tts(
         payload: TtsRequest,
         engine: Annotated[Engine, Depends(get_engine)],

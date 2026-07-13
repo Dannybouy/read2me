@@ -220,3 +220,40 @@ async def test_tts_does_not_block_event_loop() -> None:
     assert health.status_code == 200
     assert health.json() == {"ok": True}
     assert tts.status_code == 200
+
+
+def test_openapi_documents_tts_request_schema(client) -> None:
+    test_client, _, _ = client
+    response = test_client.get("/openapi.json")
+    assert response.status_code == 200
+    spec = response.json()
+    assert "/tts" in spec["paths"]
+    post = spec["paths"]["/tts"]["post"]
+    assert "application/json" in post["requestBody"]["content"]
+    schema_ref = post["requestBody"]["content"]["application/json"]["schema"]
+    assert schema_ref.get("$ref") or "properties" in schema_ref
+    # Resolve component schema when using $ref.
+    if "$ref" in schema_ref:
+        name = schema_ref["$ref"].rsplit("/", 1)[-1]
+        props = spec["components"]["schemas"][name]["properties"]
+    else:
+        props = schema_ref["properties"]
+    assert "text" in props
+    assert "voice" in props
+    assert "audio/wav" in post["responses"]["200"]["content"]
+
+
+@pytest.mark.slow
+def test_tts_real_engine_returns_nonempty_wav() -> None:
+    """Opt-in: loads Kokoro. Run with: pytest -m slow."""
+    application = create_app()
+    with TestClient(application) as test_client:
+        response = test_client.post("/tts", json={"text": "Hello from Read2Me."})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/wav")
+    assert len(response.content) > 0
+    data, rate = sf.read(io.BytesIO(response.content), dtype="int16")
+    assert rate == SAMPLE_RATE
+    assert data.ndim == 1
+    assert data.size > 0

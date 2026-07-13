@@ -1,4 +1,4 @@
-.PHONY: setup setup-extension setup-server dev dev-extension dev-server voice-proof voice-proof-smoke
+.PHONY: setup setup-extension setup-server dev dev-extension dev-server voice-proof voice-proof-smoke tts-proof
 
 # Make does not load interactive shell rc files, so nvm/node may be missing.
 # Prefer nvm's Node 24+ (Vite 8 / Rolldown need ^20.19 || >=22.12).
@@ -31,3 +31,7 @@ voice-proof:
 
 voice-proof-smoke:
 	cd apps/server && uv run python scripts/voice_proof.py --smoke-only
+
+# M1 — POST /tts against a running local server (make dev-server first)
+tts-proof:
+	cd apps/server && uv run python scripts/tts_proof.py
