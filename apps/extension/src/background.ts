@@ -29,12 +29,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse(synthesizeResult(audio))
     })
     .catch((error: unknown) => {
-      if (error instanceof ServerUnreachableError) {
-        sendResponse(synthesizeError('server-unreachable', error.message))
-        return
-      }
-      if (error instanceof SynthesisFailedError) {
-        sendResponse(synthesizeError('synthesis-failed', error.message))
+      if (
+        error instanceof ServerUnreachableError ||
+        error instanceof SynthesisFailedError
+      ) {
+        sendResponse(synthesizeError(error.kind, error.message))
         return
       }
       console.error('Read2Me: /tts failed', error)

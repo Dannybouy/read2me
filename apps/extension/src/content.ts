@@ -26,7 +26,10 @@ chrome.runtime.onMessage.addListener((message) => {
       showNotice(response.message)
       return
     }
-    if (!isSynthesizeResult(response)) return
+    if (!isSynthesizeResult(response)) {
+      showNotice('Could not speak selection')
+      return
+    }
 
     void (async () => {
       const audioContext = new AudioContext()
