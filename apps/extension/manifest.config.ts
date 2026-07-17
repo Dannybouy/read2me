@@ -5,6 +5,7 @@ export default defineManifest({
   name: 'Read2Me',
   version: '0.0.0',
   description: 'Local-first read-aloud for the web',
+  permissions: ['activeTab'],
   host_permissions: ['http://127.0.0.1:8000/*'],
   background: {
     service_worker: 'src/background.ts',
