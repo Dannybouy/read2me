@@ -1,19 +1,29 @@
 import {
   isSelectionReadingCommand,
+  isSynthesizeError,
   isSynthesizeResult,
   synthesizeRequest,
 } from './messages.ts'
+import { showNotice } from './notice.ts'
 import { playAudioBuffer } from './player.ts'
+import { selectionForSpeech } from './selection.ts'
 
 chrome.runtime.onMessage.addListener((message) => {
   if (!isSelectionReadingCommand(message)) return
 
-  const text = window.getSelection()?.toString() ?? ''
-  if (!text.trim()) return
+  const text = selectionForSpeech(window.getSelection()?.toString() ?? '')
+  if (text === null) {
+    showNotice('Nothing selected')
+    return
+  }
 
   chrome.runtime.sendMessage(synthesizeRequest(text), (response: unknown) => {
     if (chrome.runtime.lastError) {
-      console.error('Read2Me:', chrome.runtime.lastError.message)
+      showNotice('Could not speak selection')
+      return
+    }
+    if (isSynthesizeError(response)) {
+      showNotice(response.message)
       return
     }
     if (!isSynthesizeResult(response)) return

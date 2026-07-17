@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   isSelectionReadingCommand,
+  isSynthesizeError,
   isSynthesizeRequest,
   isSynthesizeResult,
   selectionReadingCommand,
+  synthesizeError,
   synthesizeRequest,
   synthesizeResult,
 } from './messages.ts'
@@ -41,5 +43,32 @@ describe('message contract', () => {
     expect(isSynthesizeResult({ type: 'synthesize-result', audio })).toBe(true)
     expect(isSynthesizeResult({ type: 'synthesize-result', audio: null })).toBe(false)
     expect(isSynthesizeResult({ type: 'synthesize' })).toBe(false)
+  })
+
+  it('builds synthesize error for unreachable server', () => {
+    expect(synthesizeError('server-unreachable')).toEqual({
+      type: 'synthesize-error',
+      kind: 'server-unreachable',
+      message: 'TTS server unreachable',
+    })
+  })
+
+  it('builds synthesize error for failed synthesis with status detail', () => {
+    expect(synthesizeError('synthesis-failed', 'Synthesis failed (422): bad text')).toEqual({
+      type: 'synthesize-error',
+      kind: 'synthesis-failed',
+      message: 'Synthesis failed (422): bad text',
+    })
+  })
+
+  it('recognizes synthesize error', () => {
+    expect(
+      isSynthesizeError({
+        type: 'synthesize-error',
+        kind: 'server-unreachable',
+        message: 'TTS server unreachable',
+      }),
+    ).toBe(true)
+    expect(isSynthesizeError({ type: 'synthesize-result' })).toBe(false)
   })
 })

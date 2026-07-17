@@ -6,5 +6,6 @@ export default defineConfig({
   plugins: [crx({ manifest })],
   test: {
     include: ['src/**/*.test.ts'],
+    environment: 'happy-dom',
   },
 })
