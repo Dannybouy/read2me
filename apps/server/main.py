@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
+import logging
+import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -22,6 +25,36 @@ from engine import (
 )
 
 EngineFactory = Callable[[], Engine]
+
+# --- TEMPORARY DEBUG TRANSCRIPT (safe to delete once word-sync verification is done) ---
+class _DebugWordPayload(BaseModel):
+    word: str = ""
+    new_block: bool = False
+    done: bool = False
+
+
+class _SuppressDebugWordAccessLog(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/debug/word" not in record.getMessage()
+
+
+def _install_debug_access_filter() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _SuppressDebugWordAccessLog) for f in access_logger.filters):
+        access_logger.addFilter(_SuppressDebugWordAccessLog())
+
+
+def _print_debug_word(payload: _DebugWordPayload) -> None:
+    if payload.done:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        return
+    if payload.new_block:
+        sys.stdout.write("\n[read2me] ")
+    if payload.word:
+        sys.stdout.write(f"{payload.word} ")
+    sys.stdout.flush()
+# --- END TEMPORARY DEBUG TRANSCRIPT ---
 
 
 class TtsRequest(BaseModel):
@@ -60,6 +93,7 @@ def create_app(*, engine_factory: EngineFactory | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Loud crash on load failure — do not boot a broken server.
+        _install_debug_access_filter()
         app.state.engine = factory()
         app.state.synth_lock = asyncio.Lock()
         yield
@@ -105,7 +139,29 @@ def create_app(*, engine_factory: EngineFactory | None = None) -> FastAPI:
             format="WAV",
             subtype="PCM_16",
         )
-        return Response(content=buf.getvalue(), media_type="audio/wav")
+        headers: dict[str, str] = {}
+        if result.timings:
+            compact = [
+                {
+                    "w": t.word,
+                    "s": t.start,
+                    "e": t.end,
+                    "cs": t.char_start,
+                    "ce": t.char_end,
+                }
+                for t in result.timings
+            ]
+            # ensure_ascii=True keeps the header strictly ASCII-safe for HTTP/Starlette.
+            headers["X-Read2Me-Timings"] = json.dumps(
+                compact, ensure_ascii=True, separators=(",", ":")
+            )
+        return Response(content=buf.getvalue(), media_type="audio/wav", headers=headers)
+
+    # TEMPORARY DEBUG ENDPOINT (safe to delete later)
+    @application.post("/debug/word", status_code=204, include_in_schema=False)
+    def debug_word(payload: _DebugWordPayload) -> Response:
+        _print_debug_word(payload)
+        return Response(status_code=204)
 
     return application
 

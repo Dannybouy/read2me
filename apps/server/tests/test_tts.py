@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,7 +16,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
-from engine import SAMPLE_RATE, SynthesisResult
+from engine import SAMPLE_RATE, SynthesisResult, WordTiming, extract_word_timings
 from main import create_app, get_engine
 
 
@@ -257,3 +259,59 @@ def test_tts_real_engine_returns_nonempty_wav() -> None:
     assert rate == SAMPLE_RATE
     assert data.ndim == 1
     assert data.size > 0
+
+
+def test_extract_word_timings_merges_subtokens_and_maps_offsets() -> None:
+    text = "Hello, Read2Me works!"
+    tokens = [
+        SimpleNamespace(text="Hello", whitespace="", start_ts=0.1, end_ts=0.4),
+        SimpleNamespace(text=",", whitespace=" ", start_ts=0.4, end_ts=0.45),
+        SimpleNamespace(text="Read", whitespace="", start_ts=0.5, end_ts=0.7),
+        SimpleNamespace(text="2", whitespace="", start_ts=0.7, end_ts=0.8),
+        SimpleNamespace(text="Me", whitespace=" ", start_ts=0.8, end_ts=1.0),
+        SimpleNamespace(text="works", whitespace="", start_ts=1.05, end_ts=1.4),
+        SimpleNamespace(text="!", whitespace="", start_ts=1.4, end_ts=1.5),
+    ]
+
+    timings, cursor = extract_word_timings(text, tokens, time_offset_s=1.0)
+    assert cursor == len("Hello, Read2Me works")
+    assert timings == [
+        WordTiming(word="Hello", start=1.1, end=1.4, char_start=0, char_end=5),
+        WordTiming(word="Read2Me", start=1.5, end=2.0, char_start=7, char_end=14),
+        WordTiming(word="works", start=2.05, end=2.4, char_start=15, char_end=20),
+    ]
+
+
+def test_tts_includes_word_timings_header_when_available() -> None:
+    class TimedEngine(FakeEngine):
+        def synthesize(self, text: str, voice: str) -> SynthesisResult:
+            audio = np.zeros(SAMPLE_RATE // 10, dtype=np.float32)
+            return SynthesisResult(
+                audio=audio,
+                sample_rate=SAMPLE_RATE,
+                timings=(
+                    WordTiming(word="Hello", start=0.1, end=0.4, char_start=0, char_end=5),
+                ),
+            )
+
+    application = create_app(engine_factory=lambda: TimedEngine())
+    with TestClient(application) as test_client:
+        response = test_client.post("/tts", json={"text": "Hello"})
+
+    assert response.status_code == 200
+    assert "x-read2me-timings" in response.headers
+    parsed = json.loads(response.headers["x-read2me-timings"])
+    assert parsed == [{"w": "Hello", "s": 0.1, "e": 0.4, "cs": 0, "ce": 5}]
+
+
+def test_debug_word_endpoint_prints_transcript(client, capsys) -> None:
+    test_client, _, _ = client
+    r1 = test_client.post("/debug/word", json={"word": "Hello", "new_block": True})
+    r2 = test_client.post("/debug/word", json={"word": "world"})
+    r3 = test_client.post("/debug/word", json={"done": True})
+
+    assert r1.status_code == 204
+    assert r2.status_code == 204
+    assert r3.status_code == 204
+    captured = capsys.readouterr()
+    assert "[read2me] Hello world " in captured.out

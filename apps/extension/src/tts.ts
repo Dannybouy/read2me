@@ -1,4 +1,13 @@
+import type { WordTiming } from './messages.ts'
+
 export const TTS_URL = 'http://127.0.0.1:8000/tts'
+// TEMPORARY DEBUG TRANSCRIPT (safe to delete later)
+export const DEBUG_WORD_URL = 'http://127.0.0.1:8000/debug/word'
+
+export type SynthesizedAudio = {
+  audio: ArrayBuffer
+  timings: WordTiming[]
+}
 
 export type FetchLike = typeof fetch
 
@@ -41,11 +50,42 @@ function detailFromBody(body: unknown): string | undefined {
   return undefined
 }
 
-/** POST selection text to the local /tts server; returns raw WAV bytes. Voice omitted → server default. */
-export async function synthesizeSelection(
+function parseTimingsHeader(raw: string | null): WordTiming[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const timings: WordTiming[] = []
+    for (const item of parsed) {
+      if (typeof item !== 'object' || item === null) continue
+      const rec = item as Record<string, unknown>
+      if (
+        typeof rec.w === 'string' &&
+        typeof rec.s === 'number' &&
+        typeof rec.e === 'number' &&
+        typeof rec.cs === 'number' &&
+        typeof rec.ce === 'number'
+      ) {
+        timings.push({
+          word: rec.w,
+          start: rec.s,
+          end: rec.e,
+          charStart: rec.cs,
+          charEnd: rec.ce,
+        })
+      }
+    }
+    return timings
+  } catch {
+    return []
+  }
+}
+
+/** POST selection text to the local /tts server; returns WAV bytes plus word timings if present. */
+export async function synthesizeSelectionWithTimings(
   text: string,
   fetchImpl: FetchLike = fetch,
-): Promise<ArrayBuffer> {
+): Promise<SynthesizedAudio> {
   let response: Response
   try {
     response = await fetchImpl(TTS_URL, {
@@ -67,5 +107,36 @@ export async function synthesizeSelection(
     throw new SynthesisFailedError(response.status, detail)
   }
 
-  return response.arrayBuffer()
+  const timings = parseTimingsHeader(response.headers?.get?.('X-Read2Me-Timings') ?? null)
+  const audio = await response.arrayBuffer()
+  return { audio, timings }
+}
+
+/** POST selection text to the local /tts server; returns raw WAV bytes. Voice omitted → server default. */
+export async function synthesizeSelection(
+  text: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<ArrayBuffer> {
+  const { audio } = await synthesizeSelectionWithTimings(text, fetchImpl)
+  return audio
+}
+
+// TEMPORARY DEBUG TRANSCRIPT (safe to delete later)
+export async function sendDebugWord(
+  payload: { word: string; newBlock?: boolean; done?: boolean },
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  try {
+    await fetchImpl(DEBUG_WORD_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        word: payload.word,
+        new_block: Boolean(payload.newBlock),
+        done: Boolean(payload.done),
+      }),
+    })
+  } catch {
+    // Non-critical temporary debug logging; ignore network failures.
+  }
 }
