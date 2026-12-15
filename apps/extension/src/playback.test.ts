@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   PlaybackController,
+  VoicePreview,
   type AudioBufferSourceLike,
   type AudioContextLike,
   type PlaybackSnapshot,
@@ -30,11 +31,12 @@ function makeFakeAudioEnv() {
     }),
     decodeAudioData: vi.fn(async (buf: ArrayBuffer) => {
       // Simulate Chrome detaching the buffer passed to decodeAudioData.
-      return { length: buf.byteLength } as unknown as AudioBuffer
+      return { duration: buf.byteLength, length: buf.byteLength } as unknown as AudioBuffer
     }),
     createBufferSource: vi.fn(() => {
       const source: AudioBufferSourceLike & { triggerEnded(): void; stopped: boolean } = {
         buffer: null,
+        playbackRate: { value: 1 },
         onended: null,
         stopped: false,
         connect: vi.fn(),
@@ -252,5 +254,164 @@ describe('PlaybackController', () => {
       { word: 'world', isNewItem: false, charStart: 6, charEnd: 11 },
     ])
     expect(controller.getSnapshot().activeWord?.word).toBe('world')
+  })
+})
+
+describe('playback clock and seeking', () => {
+  const items = [
+    { id: 'a', text: 'First block' },
+    { id: 'b', text: 'Second block with eight words for three seconds' },
+    { id: 'c', text: 'Third block' },
+  ]
+
+  function setup(speedTransitionDebounceMs = 0) {
+    const { ctx, sources } = makeFakeAudioEnv()
+    let frame = () => {}
+    const synthesize = vi.fn(async (_text: string, options: { speed: number; voice: string }) => {
+      const duration = Math.round(12 / options.speed)
+      return {
+        audio: new ArrayBuffer(duration),
+        timings: Array.from({ length: 12 }, (_, i) => ({
+          word: String(i),
+          start: (i / 12) * duration,
+          end: ((i + 0.8) / 12) * duration,
+          charStart: i,
+          charEnd: i + 1,
+        })),
+      }
+    })
+    const controller = new PlaybackController({
+      synthesize,
+      createAudioContext: () => ctx,
+      requestFrame: fn => { frame = fn; return 1 },
+      cancelFrame: () => {},
+      prefetchAhead: 1,
+      speedTransitionDebounceMs,
+      chunkOptions: { paragraphPauseMs: 0 },
+    })
+    return { ctx, sources, synthesize, controller, tick: () => frame() }
+  }
+
+  it('transitions speed cleanly at native Kokoro speed without pitch-shifting playbackRate', async () => {
+    const { controller, ctx, sources, tick, synthesize } = setup(0)
+    await controller.start(items)
+    expect(sources[0]?.playbackRate?.value).toBe(1)
+
+    // Advance to word 1 (at t=1.7s, near end of word 1 at 1.8s) and change speed 1.0x -> 2.0x.
+    ctx.setCurrentTime(1.8)
+    tick()
+    expect(controller.getSnapshot().activeWord?.word).toBe('1')
+    controller.setSpeed(2)
+
+    // Never pitch-shift the currently playing Web Audio source!
+    expect(sources[0]?.playbackRate?.value).toBe(1)
+
+    // Wait for background Kokoro re-synthesis and handoff at next word boundary (word 2 -> start=1s in 6s 2.0x buffer).
+    await flushMicrotasks()
+    expect(sources).toHaveLength(2)
+    expect(sources[0]?.stopped).toBe(true)
+    expect(sources[1]?.playbackRate?.value).toBe(1)
+    expect(sources[1]?.start).toHaveBeenCalledWith(0, 1)
+    expect(synthesize).toHaveBeenCalledWith(items[0]!.text, { speed: 2, voice: 'af_heart' })
+    expect(synthesize).toHaveBeenCalledWith(items[1]!.text, { speed: 2, voice: 'af_heart' })
+
+    // Pause on word 2, drop speed 2.0x -> 1.0x while paused, then resume at natural 1.0x pitch from word 2.
+    await controller.pause()
+    ctx.setCurrentTime(50)
+    controller.setSpeed(1)
+    expect(sources[1]?.playbackRate?.value).toBe(1)
+    await controller.resume()
+    await flushMicrotasks()
+    expect(sources[2]?.playbackRate?.value).toBe(1)
+    expect(sources[2]?.start).toHaveBeenCalledWith(0, 2)
+
+    controller.stop()
+    expect(controller.getSnapshot().speed).toBe(1)
+  })
+
+  it('seeks in real seconds, snaps to the closest word and preserves suspension', async () => {
+    const { controller, ctx, sources } = setup(0)
+    await controller.start(items.slice(0, 1))
+    ctx.setCurrentTime(0.7)
+    await controller.pause()
+    await controller.seekBy(4)
+    expect(sources[0]?.stopped).toBe(true)
+    expect(sources[1]?.start).toHaveBeenCalledWith(0, 5)
+    expect(sources[1]?.playbackRate?.value).toBe(1)
+    expect(ctx.decodeAudioData).toHaveBeenCalledOnce()
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'paused', activeWord: { word: '5' }, totalSeconds: 12, remainingSeconds: 7,
+    })
+    expect(ctx.resume).not.toHaveBeenCalled()
+    await controller.resume()
+    await controller.seekBy(-10)
+    expect(sources[2]?.start).toHaveBeenCalledWith(0, 0)
+    await controller.seekBy(30)
+    expect(sources[3]?.start).toHaveBeenCalledWith(0, 11)
+  })
+
+  it('walks estimated then known durations in both directions across blocks', async () => {
+    const { controller, ctx, sources } = setup()
+    await controller.start(items)
+    expect(controller.getSnapshot().totalSeconds).toBe(15.75)
+    ctx.setCurrentTime(6)
+    await controller.seekBy(10)
+    expect(controller.getSnapshot().itemIndex).toBe(2)
+    expect(sources[1]?.start).toHaveBeenCalledWith(0, 1)
+    await controller.pause()
+    await controller.seekBy(-10)
+    expect(controller.getSnapshot()).toMatchObject({ itemIndex: 0, status: 'paused' })
+    expect(sources[2]?.start).toHaveBeenCalledWith(0, 6)
+    await controller.jumpToItem(1)
+    await controller.jumpToItem(0)
+    ctx.setCurrentTime(12)
+    await controller.seekBy(10)
+    expect(controller.getSnapshot()).toMatchObject({ itemIndex: 1, totalSeconds: 36, remainingSeconds: 20 })
+    expect(sources.at(-1)?.start).toHaveBeenCalledWith(0, 4)
+    await controller.seekBy(-10)
+    expect(sources.at(-1)?.start).toHaveBeenCalledWith(0, 6)
+  })
+
+  it('ignores stale audio on a seek while loading', async () => {
+    const { controller, sources } = setup()
+    const pending = controller.start(items)
+    await controller.seekBy(10)
+    await pending
+    expect(controller.getSnapshot().itemIndex).toBe(2)
+    expect(sources).toHaveLength(1)
+  })
+
+  it('partitions the cache by voice and clamped speed', async () => {
+    const { controller, synthesize } = setup()
+    for (const [voice, speed] of [['af_heart', 1], ['af_bella', 1], ['af_bella', 4], ['af_heart', 1]] as const) {
+      controller.setVoice(voice)
+      controller.setSpeed(speed)
+      await controller.start(items.slice(0, 1))
+      controller.stop()
+    }
+    expect(synthesize).toHaveBeenCalledTimes(3)
+    expect(synthesize).toHaveBeenLastCalledWith(items[0]!.text, { voice: 'af_bella', speed: 2.5 })
+  })
+
+  it.each(['server-unreachable', 'synthesis-failed'])('retains %s for retry', async kind => {
+    const { controller, synthesize } = setup()
+    synthesize.mockRejectedValueOnce(Object.assign(new Error('failed'), { kind }))
+    await controller.start(items, 1)
+    expect(controller.getSnapshot().errorKind).toBe(kind)
+    await controller.retry()
+    expect(controller.getSnapshot()).toMatchObject({ status: 'playing', itemIndex: 1, errorKind: null })
+  })
+
+  it('auditions one sample at a time, reusing WAV bytes per voice', async () => {
+    const { ctx, sources, synthesize } = setup()
+    const preview = new VoicePreview(synthesize, () => ctx)
+    const ended = vi.fn()
+    await preview.play('af_heart', ended)
+    await preview.play('af_bella', ended)
+    expect(sources[0]?.stopped).toBe(true)
+    await preview.play('af_heart', ended)
+    expect(synthesize).toHaveBeenCalledTimes(2)
+    sources.at(-1)?.triggerEnded()
+    expect(ended).toHaveBeenCalledOnce()
   })
 })

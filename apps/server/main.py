@@ -18,8 +18,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from engine import (
     ALLOWED_VOICES,
+    DEFAULT_SPEED,
     DEFAULT_VOICE,
+    MAX_SPEED,
     MAX_TEXT_LENGTH,
+    MIN_SPEED,
+    VOICE_CATALOG,
     Engine,
     SynthesisResult,
 )
@@ -60,6 +64,7 @@ def _print_debug_word(payload: _DebugWordPayload) -> None:
 class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=MAX_TEXT_LENGTH)
     voice: str = Field(default=DEFAULT_VOICE)
+    speed: float = Field(default=DEFAULT_SPEED, ge=MIN_SPEED, le=MAX_SPEED)
 
     @field_validator("text")
     @classmethod
@@ -104,6 +109,16 @@ def create_app(*, engine_factory: EngineFactory | None = None) -> FastAPI:
     def health() -> dict[str, bool]:
         return {"ok": True}
 
+    @application.get("/voices")
+    def voices() -> dict[str, str | list[dict[str, str]]]:
+        return {
+            "default": DEFAULT_VOICE,
+            "voices": [
+                {"id": v.id, "name": v.name, "description": v.description}
+                for v in VOICE_CATALOG
+            ],
+        }
+
     @application.post(
         "/tts",
         responses={
@@ -123,7 +138,7 @@ def create_app(*, engine_factory: EngineFactory | None = None) -> FastAPI:
         lock: asyncio.Lock = application.state.synth_lock
 
         def _synthesize() -> SynthesisResult:
-            return engine.synthesize(payload.text, payload.voice)
+            return engine.synthesize(payload.text, payload.voice, payload.speed)
 
         try:
             async with lock:

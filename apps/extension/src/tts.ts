@@ -1,5 +1,6 @@
-import type { WordTiming } from './messages.ts'
+import { isVoiceList, type SynthesisOptions, type WordTiming } from './messages.ts'
 
+export const VOICES_URL = 'http://127.0.0.1:8000/voices'
 export const TTS_URL = 'http://127.0.0.1:8000/tts'
 // TEMPORARY DEBUG TRANSCRIPT (safe to delete later)
 export const DEBUG_WORD_URL = 'http://127.0.0.1:8000/debug/word'
@@ -81,18 +82,10 @@ function parseTimingsHeader(raw: string | null): WordTiming[] {
   }
 }
 
-/** POST selection text to the local /tts server; returns WAV bytes plus word timings if present. */
-export async function synthesizeSelectionWithTimings(
-  text: string,
-  fetchImpl: FetchLike = fetch,
-): Promise<SynthesizedAudio> {
+async function request(fetchImpl: FetchLike, url: string, init: RequestInit): Promise<Response> {
   let response: Response
   try {
-    response = await fetchImpl(TTS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    })
+    response = await fetchImpl(url, init)
   } catch {
     throw new ServerUnreachableError()
   }
@@ -107,6 +100,30 @@ export async function synthesizeSelectionWithTimings(
     throw new SynthesisFailedError(response.status, detail)
   }
 
+  return response
+}
+
+export async function fetchVoices(fetchImpl: FetchLike = fetch) {
+  const response = await request(fetchImpl, VOICES_URL, { method: 'GET' })
+  const body = await response.json()
+  if (typeof body?.default !== 'string' || !isVoiceList(body.voices)) {
+    throw new SynthesisFailedError(response.status, 'Invalid voice catalog')
+  }
+  return { defaultVoice: body.default as string, voices: body.voices }
+}
+
+export async function synthesizeSelectionWithTimings(
+  text: string,
+  optionsOrFetch: SynthesisOptions | FetchLike = {},
+  fetchImpl: FetchLike = fetch,
+): Promise<SynthesizedAudio> {
+  const options = typeof optionsOrFetch === 'function' ? {} : optionsOrFetch
+  if (typeof optionsOrFetch === 'function') fetchImpl = optionsOrFetch
+  const response = await request(fetchImpl, TTS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, ...options }),
+  })
   const timings = parseTimingsHeader(response.headers?.get?.('X-Read2Me-Timings') ?? null)
   const audio = await response.arrayBuffer()
   return { audio, timings }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  fetchVoices, VOICES_URL,
   ServerUnreachableError,
   SynthesisFailedError,
   synthesizeSelection,
@@ -91,4 +92,22 @@ describe('synthesizeSelection', () => {
       message: 'Synthesis failed (500)',
     })
   })
+})
+
+it('sends native speed and voice to Kokoro', async () => {
+  const request = vi.fn().mockResolvedValue(new Response('wav'))
+  await synthesizeSelectionWithTimings('Hi', { voice: 'am_puck', speed: 1.2 }, request)
+  expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({ text: 'Hi', voice: 'am_puck', speed: 1.2 })
+})
+
+it('loads the local catalog and distinguishes HTTP from network failure', async () => {
+  const voices = [{ id: 'af_heart', name: 'Heart', description: 'Warm' }]
+  const request = vi.fn()
+    .mockResolvedValueOnce(Response.json({ default: 'af_heart', voices }))
+    .mockResolvedValueOnce(new Response('', { status: 500 }))
+    .mockRejectedValueOnce(new TypeError('offline'))
+  await expect(fetchVoices(request)).resolves.toEqual({ defaultVoice: 'af_heart', voices })
+  expect(request).toHaveBeenCalledWith(VOICES_URL, { method: 'GET' })
+  await expect(fetchVoices(request)).rejects.toBeInstanceOf(SynthesisFailedError)
+  await expect(fetchVoices(request)).rejects.toBeInstanceOf(ServerUnreachableError)
 })

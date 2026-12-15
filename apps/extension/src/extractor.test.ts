@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createRangeForBlockSpan, extractBlocks, findBlockIndexForElement } from './extractor.ts'
+import { isReadableArticle, createRangeForBlockSpan, extractBlocks, findBlockIndexForElement } from './extractor.ts'
 
 describe('extractBlocks', () => {
   it('isolates article content and skips nav, sidebar, images, figures, pre code, and tables', () => {
@@ -120,7 +120,7 @@ describe('extractBlocks', () => {
         <p hidden>Hidden attribute paragraph should be ignored.</p>
         <p aria-hidden="true">Aria hidden paragraph should be ignored.</p>
         <p style="display:none">Display none paragraph should be ignored.</p>
-        <div data-read2me-ui="testbar"><p>Read2Me internal UI text</p></div>
+        <div data-read2me-ui="miniplayer"><p>Read2Me internal UI text</p></div>
       </article>
     `
 
@@ -146,4 +146,11 @@ describe('extractBlocks', () => {
     expect(findBlockIndexForElement(blocks, link)).toBe(1)
     expect(findBlockIndexForElement(blocks, document.body)).toBe(-1)
   })
+})
+
+it('auto-docks only at three blocks and 180 words', () => {
+  const blocks = (...counts: number[]) => counts.map(n => ({ text: 'word  '.repeat(n) }))
+  expect(isReadableArticle(blocks(90, 90))).toBe(false)
+  expect(isReadableArticle(blocks(60, 60, 59))).toBe(false)
+  expect(isReadableArticle(blocks(60, 60, 60))).toBe(true)
 })

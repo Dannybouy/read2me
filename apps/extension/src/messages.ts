@@ -8,9 +8,23 @@ export type WordTiming = {
 
 export type SelectionReadingCommand = { type: 'selection-reading-command' }
 
-export type ToggleTestbarCommand = { type: 'toggle-testbar-command' }
+export type TogglePlayerCommand = { type: 'toggle-player-command' }
 
-export type SynthesizeRequest = { type: 'synthesize'; text: string }
+export type TogglePlayPauseCommand = { type: 'toggle-play-pause-command' }
+export type SynthesisOptions = { voice?: string; speed?: number }
+export type SynthesizeRequest = { type: 'synthesize'; text: string } & SynthesisOptions
+export type VoiceInfo = { id: string; name: string; description: string }
+export type FetchVoicesRequest = { type: 'fetch-voices' }
+export type FetchVoicesResult = {
+  type: 'fetch-voices-result'
+  defaultVoice: string
+  voices: VoiceInfo[]
+}
+export type FetchVoicesError = {
+  type: 'fetch-voices-error'
+  kind: SynthesizeErrorKind
+  message: string
+}
 
 export type SynthesizeResult = {
   type: 'synthesize-result'
@@ -47,31 +61,76 @@ export function isSelectionReadingCommand(msg: unknown): msg is SelectionReading
   )
 }
 
-export function toggleTestbarCommand(): ToggleTestbarCommand {
-  return { type: 'toggle-testbar-command' }
+export function togglePlayerCommand(): TogglePlayerCommand {
+  return { type: 'toggle-player-command' }
 }
 
-export function isToggleTestbarCommand(msg: unknown): msg is ToggleTestbarCommand {
+export function isTogglePlayerCommand(msg: unknown): msg is TogglePlayerCommand {
   return (
     typeof msg === 'object' &&
     msg !== null &&
     'type' in msg &&
-    msg.type === 'toggle-testbar-command'
+    msg.type === 'toggle-player-command'
   )
 }
 
-export function synthesizeRequest(text: string): SynthesizeRequest {
-  return { type: 'synthesize', text }
+export function togglePlayPauseCommand(): TogglePlayPauseCommand {
+  return { type: 'toggle-play-pause-command' }
+}
+
+export function isTogglePlayPauseCommand(msg: unknown): msg is TogglePlayPauseCommand {
+  return isRecord(msg) && msg.type === 'toggle-play-pause-command'
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+export function fetchVoicesRequest(): FetchVoicesRequest {
+  return { type: 'fetch-voices' }
+}
+
+export function isFetchVoicesRequest(msg: unknown): msg is FetchVoicesRequest {
+  return isRecord(msg) && msg.type === 'fetch-voices'
+}
+
+export function fetchVoicesResult(defaultVoice: string, voices: VoiceInfo[]): FetchVoicesResult {
+  return { type: 'fetch-voices-result', defaultVoice, voices }
+}
+
+export function isVoiceList(value: unknown): value is VoiceInfo[] {
+  return Array.isArray(value) && value.length > 0 && value.every(v =>
+    isRecord(v) && typeof v.id === 'string' && typeof v.name === 'string' &&
+    typeof v.description === 'string')
+}
+
+export function isFetchVoicesResult(msg: unknown): msg is FetchVoicesResult {
+  return isRecord(msg) && msg.type === 'fetch-voices-result' &&
+    typeof msg.defaultVoice === 'string' && isVoiceList(msg.voices)
+}
+
+export function fetchVoicesError(
+  kind: SynthesizeErrorKind,
+  message = DEFAULT_ERROR_MESSAGES[kind],
+): FetchVoicesError {
+  return { type: 'fetch-voices-error', kind, message }
+}
+
+export function isFetchVoicesError(msg: unknown): msg is FetchVoicesError {
+  return isRecord(msg) && msg.type === 'fetch-voices-error' &&
+    (msg.kind === 'server-unreachable' || msg.kind === 'synthesis-failed') &&
+    typeof msg.message === 'string'
+}
+
+export function synthesizeRequest(text: string, options: SynthesisOptions = {}): SynthesizeRequest {
+  return { type: 'synthesize', text, ...options }
 }
 
 export function isSynthesizeRequest(msg: unknown): msg is SynthesizeRequest {
   return (
-    typeof msg === 'object' &&
-    msg !== null &&
-    'type' in msg &&
-    msg.type === 'synthesize' &&
-    'text' in msg &&
-    typeof msg.text === 'string'
+    isRecord(msg) && msg.type === 'synthesize' && typeof msg.text === 'string' &&
+    (msg.voice === undefined || (typeof msg.voice === 'string' && !!msg.voice.trim())) &&
+    (msg.speed === undefined || (typeof msg.speed === 'number' && msg.speed >= 0.5 && msg.speed <= 2.5))
   )
 }
 

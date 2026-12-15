@@ -1,5 +1,6 @@
 import { chunkText, type ChunkOptions } from './chunker.ts'
-import type { WordTiming } from './messages.ts'
+import { DEFAULT_SETTINGS, normalizeSpeed, VOICE_SAMPLE_TEXT, type Settings } from './settings.ts'
+import type { SynthesizeErrorKind, WordTiming } from './messages.ts'
 
 export type PlayableItem = {
   id: string
@@ -18,7 +19,11 @@ export type ActiveWord = {
 export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error'
 export type PlaybackMode = 'none' | 'page' | 'selection'
 
-export type PlaybackSnapshot = {
+export type PlaybackSnapshot = Settings & {
+  remainingSeconds: number
+  totalSeconds: number
+  progress: number
+  errorKind: SynthesizeErrorKind | null
   status: PlaybackStatus
   mode: PlaybackMode
   itemIndex: number
@@ -36,7 +41,7 @@ export type SynthesizedChunk = {
 }
 
 export type SynthesizeOutput = ArrayBuffer | { audio: ArrayBuffer; timings?: WordTiming[] }
-export type SynthesizeFn = (text: string) => Promise<SynthesizeOutput>
+export type SynthesizeFn = (text: string, options: Settings) => Promise<SynthesizeOutput>
 export type PlaybackListener = (snapshot: PlaybackSnapshot) => void
 export type WordChangeListener = (word: ActiveWord, isNewItem: boolean) => void
 
@@ -44,7 +49,8 @@ export type AudioBufferSourceLike = {
   buffer: AudioBuffer | null
   onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null
   connect(destination: AudioDestinationNode): void
-  start(): void
+  playbackRate?: { value: number }
+  start(when?: number, offset?: number): void
   stop(): void
   disconnect?(): void
 }
@@ -73,6 +79,8 @@ export type PlaybackControllerOptions = {
   /** Allow overriding frame polling in tests. */
   requestFrame?: (fn: () => void) => number
   cancelFrame?: (id: number) => void
+  /** Debounce before re-synthesizing the active chunk on mid-read speed change (ms). */
+  speedTransitionDebounceMs?: number
 }
 
 type QueueEntry = {
@@ -82,13 +90,28 @@ type QueueEntry = {
   chunkCount: number
   text: string
   startOffset: number
+  estimatedSeconds: number
   pauseAfterMs: number
 }
 
 const DEFAULT_PREFETCH_AHEAD = 2
 const DEFAULT_MAX_CACHE_ENTRIES = 40
 
+export function estimateReadingSeconds(items: Pick<PlayableItem, 'text'>[], speed = 1): number {
+  const words = items.reduce((sum, item) => sum + (item.text.match(/\S+/g)?.length ?? 0), 0)
+  return words * 60 / (160 * speed)
+}
+
+export function isReading(status: PlaybackStatus): boolean {
+  return status === 'playing' || status === 'paused' || status === 'loading'
+}
+
 const INITIAL_SNAPSHOT: PlaybackSnapshot = {
+  ...DEFAULT_SETTINGS,
+  remainingSeconds: 0,
+  totalSeconds: 0,
+  progress: 0,
+  errorKind: null,
   status: 'idle',
   mode: 'none',
   itemIndex: -1,
@@ -143,15 +166,29 @@ export class PlaybackController {
   private readonly clearTimer: (id: ReturnType<typeof setTimeout>) => void
   private readonly requestFrame: (fn: () => void) => number
   private readonly cancelFrame: (id: number) => void
+  private readonly speedTransitionDebounceMs: number
 
   private audioContext: AudioContextLike | null = null
   private activeSource: AudioBufferSourceLike | null = null
   private pauseTimer: ReturnType<typeof setTimeout> | null = null
+  private speedDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  private speedHandoffTimer: ReturnType<typeof setTimeout> | null = null
+  private speedTransitionId = 0
   private waitingToAdvanceAfterResume = false
 
   // Word-sync loop state for the currently playing chunk.
   private wordFrameId: number | null = null
-  private activeChunkStartTime = 0
+  private decoded: AudioBuffer | null = null
+  private activeChunkSynthSpeed = 1
+  private activeChunkMediaOffsetSec = 0
+  private activeChunkWallAnchorSec = 0
+  private pendingPause = false
+  private pausedSpeedChange = false
+  private pausedTargetCharStart: number | null = null
+  private pausedTargetFraction = 0
+  private durations = new Map<string, number>()
+  private totalSeconds = 0
+  private beforeCursor = 0
   private activeChunkTimings: WordTiming[] = []
   private activeChunkEntry: QueueEntry | null = null
   private activeWordTimingIndex = -1
@@ -164,9 +201,7 @@ export class PlaybackController {
   private itemFirstQueueIndex = new Map<number, number>()
   private cursor = 0
 
-  /** In-flight synthesis promises for the current session, keyed by queue index. */
-  private inflight = new Map<number, Promise<SynthesizedChunk>>()
-  /** Simple LRU cache of synthesized WAV bytes + timings keyed by exact chunk text. */
+  private inflight = new Map<string, Promise<SynthesizedChunk>>()
   private audioCache = new Map<string, SynthesizedChunk>()
 
   private snapshot: PlaybackSnapshot = { ...INITIAL_SNAPSHOT }
@@ -197,10 +232,18 @@ export class PlaybackController {
           clearTimeout(id)
         }
       })
+    this.speedTransitionDebounceMs = Math.max(0, options.speedTransitionDebounceMs ?? 180)
   }
 
   getSnapshot(): PlaybackSnapshot {
-    return { ...this.snapshot }
+    const elapsed = this.beforeCursor + this.mediaPosition()
+    const totalSeconds = this.totalSeconds
+    return {
+      ...this.snapshot,
+      totalSeconds,
+      remainingSeconds: Math.max(0, totalSeconds - elapsed),
+      progress: totalSeconds ? Math.min(1, elapsed / totalSeconds) : 0,
+    }
   }
 
   subscribe(listener: PlaybackListener): () => void {
@@ -234,6 +277,7 @@ export class PlaybackController {
           chunkCount: chunks.length,
           text: chunk.text,
           startOffset: chunk.startOffset,
+          estimatedSeconds: estimateReadingSeconds([chunk]),
           pauseAfterMs: chunk.pauseAfterMs,
         })
       })
@@ -310,35 +354,312 @@ export class PlaybackController {
     await this.jumpToItem(currentEntry.itemIndex)
   }
 
+  private mediaPosition(now = this.audioContext?.currentTime ?? 0): number {
+    const elapsed = this.activeSource && this.snapshot.status === 'playing'
+      ? Math.max(0, now - this.activeChunkWallAnchorSec) : 0
+    return this.activeChunkMediaOffsetSec + elapsed
+  }
+
+  private anchorClock(): void {
+    const now = this.audioContext?.currentTime ?? 0
+    this.activeChunkMediaOffsetSec = this.mediaPosition(now)
+    this.activeChunkWallAnchorSec = now
+  }
+
+  private clearSpeedTransition(): void {
+    this.speedTransitionId += 1
+    if (this.speedDebounceTimer !== null) {
+      this.clearTimer(this.speedDebounceTimer)
+      this.speedDebounceTimer = null
+    }
+    if (this.speedHandoffTimer !== null) {
+      this.clearTimer(this.speedHandoffTimer)
+      this.speedHandoffTimer = null
+    }
+  }
+
+  private key(entry: QueueEntry): string {
+    return `${this.snapshot.voice}|${this.snapshot.speed.toFixed(2)}|${entry.text}`
+  }
+
+  private duration(index: number): number {
+    if (index === this.cursor && this.decoded?.duration) {
+      return this.decoded.duration
+    }
+    const entry = this.queue[index]!
+    return this.durations.get(this.key(entry)) ?? Math.max(0.4, entry.estimatedSeconds / this.snapshot.speed)
+  }
+
+  // Recalculate only when the timeline changes, never on every animation frame.
+  private updateTimeline(): void {
+    this.beforeCursor = 0
+    this.totalSeconds = 0
+    for (let i = 0; i < this.queue.length; i++) {
+      if (i === this.cursor) this.beforeCursor = this.totalSeconds
+      this.totalSeconds += this.duration(i)
+    }
+  }
+
+  private findNextWordOffset(
+    newTimings: WordTiming[],
+    oldTimings: WordTiming[],
+    oldWordIdx: number,
+    oldPos: number,
+    oldDuration: number,
+    newDuration: number,
+  ): number | null {
+    if (newTimings.length > 0) {
+      const oldWord = oldWordIdx >= 0 ? oldTimings[oldWordIdx] : undefined
+      let nextTiming: WordTiming | undefined
+      if (oldWord && oldWord.charEnd >= 0) {
+        nextTiming = newTimings.find((t) => t.charStart >= oldWord.charEnd)
+      }
+      if (!nextTiming) {
+        const fallbackIdx = oldWordIdx >= 0 ? oldWordIdx + 1 : 0
+        nextTiming = newTimings[fallbackIdx]
+      }
+      return nextTiming ? nextTiming.start : null
+    }
+    if (oldDuration > 0 && newDuration > 0) {
+      return Math.min(newDuration, Math.max(0, (oldPos / oldDuration) * newDuration))
+    }
+    return null
+  }
+
+  private async transitionCurrentChunkSpeed(
+    session: number,
+    transitionId: number,
+    targetSpeed: number,
+  ): Promise<void> {
+    if (
+      session !== this.sessionId ||
+      transitionId !== this.speedTransitionId ||
+      this.snapshot.status !== 'playing' ||
+      this.snapshot.speed !== targetSpeed ||
+      this.activeChunkSynthSpeed === targetSpeed
+    ) {
+      return
+    }
+
+    const oldDecoded = this.decoded
+    const entry = this.queue[this.cursor]
+    if (!oldDecoded || !entry) return
+
+    // If this chunk is nearly finished, let it end naturally and advance straight into the
+    // already-prefetched next chunk at the new native Kokoro speed.
+    const remainingInChunk = (oldDecoded.duration ?? 0) - this.mediaPosition()
+    if (remainingInChunk < 0.65) return
+
+    const key = this.key(entry)
+    let synthesized: SynthesizedChunk
+    let newDecoded: AudioBuffer
+    try {
+      const ctx = this.ensureAudioContext()
+      synthesized = await this.fetchChunk(this.cursor)
+      if (
+        session !== this.sessionId ||
+        transitionId !== this.speedTransitionId ||
+        this.snapshot.status !== 'playing' ||
+        this.snapshot.speed !== targetSpeed
+      ) {
+        return
+      }
+      newDecoded = await ctx.decodeAudioData(synthesized.audio.slice(0))
+    } catch {
+      // Keep playing the current natural-pitch audio uninterrupted.
+      return
+    }
+
+    if (
+      session !== this.sessionId ||
+      transitionId !== this.speedTransitionId ||
+      this.snapshot.status !== 'playing' ||
+      this.snapshot.speed !== targetSpeed ||
+      this.activeChunkEntry !== entry
+    ) {
+      return
+    }
+
+    if (newDecoded.duration) this.durations.set(key, newDecoded.duration)
+
+    const oldPos = this.mediaPosition()
+    const oldTimings = this.activeChunkTimings
+    const oldWordIdx = findActiveWordIndex(oldTimings, oldPos)
+    const oldWord = oldWordIdx >= 0 ? oldTimings[oldWordIdx] : undefined
+
+    const handoffOffset = this.findNextWordOffset(
+      synthesized.timings,
+      oldTimings,
+      oldWordIdx,
+      oldPos,
+      oldDecoded.duration ?? 0,
+      newDecoded.duration ?? 0,
+    )
+    if (handoffOffset === null) return
+    if (newDecoded.duration && newDecoded.duration - handoffOffset < 0.25) return
+
+    const waitMs = oldWord ? Math.max(0, Math.min(350, (oldWord.end - oldPos) * 1000)) : 0
+
+    const commitSwap = () => {
+      this.speedHandoffTimer = null
+      if (
+        session !== this.sessionId ||
+        transitionId !== this.speedTransitionId ||
+        this.snapshot.status !== 'playing' ||
+        this.snapshot.speed !== targetSpeed ||
+        this.activeChunkEntry !== entry
+      ) {
+        return
+      }
+      this.decoded = newDecoded
+      this.activeChunkTimings = synthesized.timings
+      this.activeChunkSynthSpeed = targetSpeed
+      this.updateTimeline()
+      this.stopSource()
+      this.startSource(session, handoffOffset, false)
+    }
+
+    if (waitMs > 15) {
+      this.speedHandoffTimer = this.scheduleTimer(commitSwap, waitMs)
+    } else {
+      commitSwap()
+    }
+  }
+
+  setSpeed(next: number): void {
+    const speed = normalizeSpeed(next)
+    if (speed === this.snapshot.speed) return
+    this.anchorClock()
+    this.snapshot.speed = speed
+    this.clearSpeedTransition()
+    this.inflight.clear()
+    this.updateTimeline()
+
+    const status = this.snapshot.status
+    if (status === 'loading') {
+      const offset = this.activeChunkMediaOffsetSec
+      const paused = this.pendingPause
+      this.cancelActiveSession()
+      void this.playCurrent(this.sessionId, offset, paused)
+      return
+    }
+
+    if (status === 'paused') {
+      const oldDuration = this.decoded?.duration ?? 0
+      this.pausedTargetCharStart = this.snapshot.activeWord?.charStart ?? null
+      this.pausedTargetFraction = oldDuration > 0 ? Math.min(1, this.mediaPosition() / oldDuration) : 0
+      this.pausedSpeedChange = speed !== this.activeChunkSynthSpeed
+      if (this.pausedSpeedChange) {
+        void this.fetchChunk(this.cursor).catch(() => {})
+        void this.prefetchFollowing(this.cursor, this.sessionId)
+      }
+      this.emit()
+      return
+    }
+
+    if (status === 'playing') {
+      const session = this.sessionId
+      void this.prefetchFollowing(this.cursor, session)
+      if (speed !== this.activeChunkSynthSpeed) {
+        const transitionId = this.speedTransitionId
+        const trigger = () => {
+          this.speedDebounceTimer = null
+          void this.transitionCurrentChunkSpeed(session, transitionId, speed)
+        }
+        if (this.speedTransitionDebounceMs > 0) {
+          this.speedDebounceTimer = this.scheduleTimer(trigger, this.speedTransitionDebounceMs)
+        } else {
+          trigger()
+        }
+      }
+      this.emit()
+      return
+    }
+
+    this.emit()
+  }
+
+  setVoice(voice: string): void {
+    if (isReading(this.snapshot.status) || !voice.trim()) return
+    this.updateSnapshot({ voice })
+  }
+
+  async seekBy(deltaSeconds: number): Promise<void> {
+    if (!isReading(this.snapshot.status) || !Number.isFinite(deltaSeconds)) return
+    const paused = this.snapshot.status === 'paused' || this.pendingPause
+    let target = this.cursor
+    let offset = this.mediaPosition() + deltaSeconds
+    while (offset < 0 && target > 0) offset += this.duration(--target)
+    while (target < this.queue.length - 1 && offset >= this.duration(target)) {
+      offset -= this.duration(target++)
+    }
+    // Clamp the upper bound only after decoding. The last estimate can be too short.
+    offset = Math.max(0, offset)
+    if (target === this.cursor && this.decoded && !this.pausedSpeedChange) {
+      this.clearSpeedTransition()
+      this.stopSource()
+      this.startSource(this.sessionId, offset, paused)
+      return
+    }
+    this.cancelActiveSession()
+    this.cursor = target
+    await this.playCurrent(this.sessionId, offset, paused)
+  }
+
+  async retry(): Promise<void> {
+    if (this.snapshot.status !== 'error') return
+    const offset = this.activeChunkMediaOffsetSec
+    const paused = this.pendingPause
+    this.cancelActiveSession()
+    await this.playCurrent(this.sessionId, offset, paused)
+  }
+
   async pause(): Promise<void> {
     if (this.snapshot.status !== 'playing') return
+    const session = this.sessionId
+    this.clearSpeedTransition()
     this.stopWordLoop()
     if (this.pauseTimer !== null) {
       this.clearTimer(this.pauseTimer)
       this.pauseTimer = null
       this.waitingToAdvanceAfterResume = true
     }
-    if (this.audioContext && this.audioContext.state === 'running') {
-      await this.audioContext.suspend()
-    }
+    if (this.audioContext?.state === 'running') await this.audioContext.suspend()
+    if (session !== this.sessionId) return
+    this.anchorClock()
     this.updateSnapshot({ status: 'paused' })
   }
 
   async resume(): Promise<void> {
     if (this.snapshot.status !== 'paused') return
-    if (this.audioContext && this.audioContext.state === 'suspended') {
-      await this.audioContext.resume()
+    const session = this.sessionId
+    this.anchorClock()
+    if (this.audioContext?.state === 'suspended') await this.audioContext.resume()
+    if (session !== this.sessionId) return
+    if (this.pausedSpeedChange && this.activeChunkEntry && !this.waitingToAdvanceAfterResume) {
+      const targetCharStart = this.pausedTargetCharStart
+      const targetFraction = this.pausedTargetFraction
+      const entry = this.activeChunkEntry
+      const chunkLocalCharStart =
+        targetCharStart !== null && targetCharStart >= 0 && entry.startOffset >= 0
+          ? Math.max(0, targetCharStart - entry.startOffset)
+          : null
+      this.pausedSpeedChange = false
+      this.pausedTargetCharStart = null
+      this.stopSource()
+      await this.playCurrent(session, 0, false, {
+        charStart: chunkLocalCharStart,
+        fraction: targetFraction,
+      })
+      return
     }
     this.updateSnapshot({ status: 'playing' })
     if (this.waitingToAdvanceAfterResume) {
       this.waitingToAdvanceAfterResume = false
-      const session = this.sessionId
       this.cursor += 1
       await this.playCurrent(session)
-      return
-    }
-    if (this.activeSource && this.activeChunkTimings.length > 0) {
-      this.startWordLoop(this.sessionId)
+    } else if (this.activeSource) {
+      this.startWordLoop(session)
     }
   }
 
@@ -366,66 +687,63 @@ export class PlaybackController {
     }
   }
 
+  private syncWord(): void {
+    const entry = this.activeChunkEntry
+    if (!entry) return
+    const idx = findActiveWordIndex(this.activeChunkTimings, this.mediaPosition())
+    if (idx < 0 || idx === this.activeWordTimingIndex) return
+    this.activeWordTimingIndex = idx
+    const timing = this.activeChunkTimings[idx]!
+    const mapped = entry.startOffset >= 0 && timing.charStart >= 0 && timing.charEnd >= 0
+    const activeWord: ActiveWord = {
+      word: timing.word,
+      itemIndex: entry.itemIndex,
+      itemId: entry.itemId,
+      charStart: mapped ? entry.startOffset + timing.charStart : -1,
+      charEnd: mapped ? entry.startOffset + timing.charEnd : -1,
+      wordIndex: idx,
+    }
+    const isNewItem = this.lastAnnouncedItemIndex !== entry.itemIndex
+    this.lastAnnouncedItemIndex = entry.itemIndex
+    this.updateSnapshot({ activeWord })
+    this.onWordChange?.(activeWord, isNewItem)
+  }
+
   private startWordLoop(session: number): void {
     this.stopWordLoop()
-    if (this.activeChunkTimings.length === 0 || !this.activeChunkEntry) return
-
+    let lastSecond = Math.ceil(this.getSnapshot().remainingSeconds)
     const tick = (): void => {
-      if (session !== this.sessionId || this.snapshot.status !== 'playing') {
-        this.wordFrameId = null
-        return
-      }
-
-      const ctx = this.audioContext
-      const entry = this.activeChunkEntry
-      if (!ctx || !entry) {
-        this.wordFrameId = null
-        return
-      }
-
-      const elapsed = (ctx.currentTime ?? 0) - this.activeChunkStartTime
-      const idx = findActiveWordIndex(this.activeChunkTimings, elapsed)
-
-      if (idx >= 0 && idx !== this.activeWordTimingIndex) {
-        this.activeWordTimingIndex = idx
-        const timing = this.activeChunkTimings[idx]!
-        const charStart =
-          entry.startOffset >= 0 && timing.charStart >= 0
-            ? entry.startOffset + timing.charStart
-            : -1
-        const charEnd =
-          charStart >= 0 && timing.charEnd >= 0 ? entry.startOffset + timing.charEnd : -1
-
-        const activeWord: ActiveWord = {
-          word: timing.word,
-          itemIndex: entry.itemIndex,
-          itemId: entry.itemId,
-          charStart,
-          charEnd,
-          wordIndex: idx,
-        }
-        const isNewItem = this.lastAnnouncedItemIndex !== entry.itemIndex
-        this.lastAnnouncedItemIndex = entry.itemIndex
-
-        this.updateSnapshot({ activeWord })
-        this.onWordChange?.(activeWord, isNewItem)
-      }
-
+      if (session !== this.sessionId || this.snapshot.status !== 'playing') return
+      const previousWord = this.activeWordTimingIndex
+      this.syncWord()
+      const position = this.mediaPosition()
+      const second = Math.ceil(this.totalSeconds - this.beforeCursor - position)
+      if (second !== lastSecond && previousWord === this.activeWordTimingIndex) this.emit()
+      lastSecond = second
       this.wordFrameId = this.requestFrame(tick)
     }
-
     tick()
   }
 
   private cancelActiveSession(): void {
     this.sessionId += 1
-    this.waitingToAdvanceAfterResume = false
+    this.clearSpeedTransition()
+    this.stopSource()
     this.inflight.clear()
-    this.stopWordLoop()
+    this.decoded = null
+    this.pendingPause = false
+    this.pausedSpeedChange = false
+    this.pausedTargetCharStart = null
+    this.pausedTargetFraction = 0
+    this.activeChunkMediaOffsetSec = 0
     this.activeChunkTimings = []
     this.activeChunkEntry = null
     this.activeWordTimingIndex = -1
+  }
 
+  private stopSource(): void {
+    this.stopWordLoop()
+    this.waitingToAdvanceAfterResume = false
     if (this.pauseTimer !== null) {
       this.clearTimer(this.pauseTimer)
       this.pauseTimer = null
@@ -445,14 +763,25 @@ export class PlaybackController {
   }
 
   private resetToIdle(): void {
+    this.clearSpeedTransition()
     this.stopWordLoop()
+    this.decoded = null
+    this.pausedSpeedChange = false
+    this.pausedTargetCharStart = null
+    this.pausedTargetFraction = 0
+    this.activeChunkEntry = null
+    this.activeChunkTimings = []
+    this.activeChunkMediaOffsetSec = 0
+    this.totalSeconds = 0
+    this.beforeCursor = 0
     this.mode = 'none'
     this.itemCount = 0
     this.queue = []
     this.itemFirstQueueIndex.clear()
     this.cursor = 0
     this.lastAnnouncedItemIndex = -1
-    this.snapshot = { ...INITIAL_SNAPSHOT }
+    const { voice, speed } = this.snapshot
+    this.snapshot = { ...INITIAL_SNAPSHOT, voice, speed }
     this.emit()
   }
 
@@ -463,79 +792,65 @@ export class PlaybackController {
     return this.audioContext
   }
 
-  private fetchChunk(queueIndex: number, session: number): Promise<SynthesizedChunk> {
-    const entry = this.queue[queueIndex]
-    if (!entry) {
-      return Promise.reject(new Error('Chunk out of range'))
-    }
-
-    const cached = this.audioCache.get(entry.text)
+  private fetchChunk(index: number): Promise<SynthesizedChunk> {
+    const entry = this.queue[index]!
+    const key = this.key(entry)
+    const cached = this.audioCache.get(key)
     if (cached) {
-      this.audioCache.delete(entry.text)
-      this.audioCache.set(entry.text, cached)
+      this.audioCache.delete(key)
+      this.audioCache.set(key, cached)
       return Promise.resolve(cached)
     }
 
-    const existing = this.inflight.get(queueIndex)
+    const existing = this.inflight.get(key)
     if (existing) return existing
 
-    const promise = this.synthesize(entry.text).then((raw) => {
+    const { voice, speed } = this.snapshot
+    const promise = this.synthesize(entry.text, { voice, speed }).then((raw) => {
       const synthesized = normalizeSynthOutput(raw)
       if (this.maxCacheEntries > 0) {
-        this.audioCache.set(entry.text, synthesized)
-        while (this.audioCache.size > this.maxCacheEntries) {
-          const oldestKey = this.audioCache.keys().next().value
-          if (oldestKey === undefined) break
-          this.audioCache.delete(oldestKey)
+        this.audioCache.set(key, synthesized)
+        if (this.audioCache.size > this.maxCacheEntries) {
+          this.audioCache.delete(this.audioCache.keys().next().value!)
         }
       }
-      if (this.sessionId === session) {
-        this.inflight.delete(queueIndex)
-      }
       return synthesized
+    }).finally(() => {
+      if (this.inflight.get(key) === promise) this.inflight.delete(key)
     })
-
-    this.inflight.set(queueIndex, promise)
-    promise.catch(() => {
-      if (this.sessionId === session) {
-        this.inflight.delete(queueIndex)
-      }
-    })
+    this.inflight.set(key, promise)
     return promise
   }
 
-  private prefetchFollowing(fromIndex: number, session: number): void {
-    if (this.prefetchAhead <= 0) return
-
-    for (const idx of this.inflight.keys()) {
-      if (idx < fromIndex) this.inflight.delete(idx)
-    }
-
-    let chain = Promise.resolve()
+  private async prefetchFollowing(fromIndex: number, session: number): Promise<void> {
+    const speed = this.snapshot.speed
     for (let offset = 1; offset <= this.prefetchAhead; offset++) {
-      const targetIndex = fromIndex + offset
-      if (targetIndex >= this.queue.length) break
-      chain = chain.then(async () => {
-        if (this.sessionId !== session) return
-        try {
-          await this.fetchChunk(targetIndex, session)
-        } catch {
-          // Handled if/when playback actually reaches this chunk.
-        }
-      })
+      const target = fromIndex + offset
+      if (session !== this.sessionId || speed !== this.snapshot.speed ||
+          fromIndex !== this.cursor || target >= this.queue.length) break
+      try {
+        await this.fetchChunk(target)
+      } catch {
+        // Retry when playback reaches this chunk.
+      }
     }
   }
 
-  private async playCurrent(session: number): Promise<void> {
+  private async playCurrent(
+    session: number,
+    offset = 0,
+    paused = false,
+    resumeTarget?: { charStart: number | null; fraction: number },
+  ): Promise<void> {
     if (session !== this.sessionId) return
-
-    const entry = this.queue[this.cursor]
-    if (!entry) {
-      this.resetToIdle()
-      this.onSessionFinish?.()
-      return
-    }
-
+    const entry = this.queue[this.cursor]!
+    const key = this.key(entry)
+    this.decoded = null
+    this.pendingPause = paused
+    this.pausedSpeedChange = false
+    this.activeChunkSynthSpeed = this.snapshot.speed
+    this.activeChunkMediaOffsetSec = offset
+    this.updateTimeline()
     this.updateSnapshot({
       status: 'loading',
       mode: this.mode,
@@ -546,113 +861,98 @@ export class PlaybackController {
       activeItemId: entry.itemId,
       activeWord: null,
       errorMessage: null,
+      errorKind: null,
     })
-
-    let synthesized: SynthesizedChunk
-    try {
-      synthesized = await this.fetchChunk(this.cursor, session)
-    } catch (error: unknown) {
-      if (session !== this.sessionId) return
-      const message =
-        error instanceof Error && error.message ? error.message : 'Could not speak selection'
-      this.updateSnapshot({
-        status: 'error',
-        activeWord: null,
-        errorMessage: message,
-      })
-      return
-    }
-
-    if (session !== this.sessionId) return
-
-    // Current chunk is ready — start prefetching upcoming chunks in order while this one plays.
-    this.prefetchFollowing(this.cursor, session)
 
     try {
       const ctx = this.ensureAudioContext()
-      if (ctx.state === 'suspended') {
-        await ctx.resume()
-      }
+      const [synthesized] = await Promise.all([
+        this.fetchChunk(this.cursor),
+        !paused && ctx.state === 'suspended' ? ctx.resume() : undefined,
+      ])
       if (session !== this.sessionId) return
-
-      // Slice so decoding never detaches our cached ArrayBuffer.
+      void this.prefetchFollowing(this.cursor, session)
       const decoded = await ctx.decodeAudioData(synthesized.audio.slice(0))
       if (session !== this.sessionId) return
+      this.decoded = decoded
+      if (decoded.duration) this.durations.set(key, decoded.duration)
+      this.activeChunkEntry = entry
+      this.activeChunkTimings = synthesized.timings
+      this.updateTimeline()
+      let resolvedOffset = offset
+      if (resumeTarget) {
+        const matched =
+          resumeTarget.charStart !== null
+            ? synthesized.timings.find((t) => t.charStart >= resumeTarget.charStart!)
+            : undefined
+        resolvedOffset = matched
+          ? matched.start
+          : (decoded.duration ?? 0) * resumeTarget.fraction
+      }
+      this.startSource(session, resolvedOffset, paused)
+    } catch (error: unknown) {
+      if (session !== this.sessionId) return
+      this.stopSource()
+      this.updateSnapshot({
+        status: 'error',
+        activeWord: null,
+        errorKind: typeof error === 'object' && error !== null && 'kind' in error &&
+          error.kind === 'server-unreachable' ? 'server-unreachable' : 'synthesis-failed',
+        errorMessage: error instanceof Error ? error.message : 'Playback failed',
+      })
+    }
+  }
 
-      const source = ctx.createBufferSource()
-      source.buffer = decoded
-      source.connect(ctx.destination)
-      this.activeSource = source
+  private startSource(session: number, offset: number, paused: boolean): void {
+    const ctx = this.audioContext!
+    const buffer = this.decoded!
+    const limit = Math.max(0, (buffer.duration ?? Infinity) - 0.001)
+    let start = Math.min(offset, limit)
+    if (start > 0 && this.activeChunkTimings.length) {
+      const nearest = this.activeChunkTimings.reduce((a, b) =>
+        Math.abs(b.start - start) < Math.abs(a.start - start) ? b : a)
+      start = Math.max(0, Math.min(nearest.start, limit))
+    }
 
-      source.onended = () => {
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    if (source.playbackRate) source.playbackRate.value = 1
+    source.connect(ctx.destination)
+    this.activeSource = source
+    source.onended = () => {
+      if (session !== this.sessionId || this.activeSource !== source) return
+      this.stopWordLoop()
+      this.activeChunkMediaOffsetSec = buffer.duration ?? this.mediaPosition()
+      this.activeSource = null
+      source.disconnect?.()
+      if (this.cursor + 1 >= this.queue.length) {
+        this.resetToIdle()
+        this.onSessionFinish?.()
+        return
+      }
+      const advance = () => {
         if (session !== this.sessionId) return
-        this.stopWordLoop()
-        if (this.activeSource === source) {
-          this.activeSource = null
-        }
-
-        const hasNext = this.cursor + 1 < this.queue.length
-        if (!hasNext) {
-          this.resetToIdle()
-          this.onSessionFinish?.()
-          return
-        }
-
+        this.pauseTimer = null
         if (this.snapshot.status === 'paused') {
           this.waitingToAdvanceAfterResume = true
           return
         }
-
-        const delay = entry.pauseAfterMs
-        if (delay <= 0) {
-          this.cursor += 1
-          void this.playCurrent(session)
-          return
-        }
-
-        this.pauseTimer = this.scheduleTimer(() => {
-          this.pauseTimer = null
-          if (session !== this.sessionId) return
-          if (this.snapshot.status === 'paused') {
-            this.waitingToAdvanceAfterResume = true
-            return
-          }
-          this.cursor += 1
-          void this.playCurrent(session)
-        }, delay)
+        this.cursor++
+        void this.playCurrent(session)
       }
-
-      this.activeChunkStartTime = ctx.currentTime ?? 0
-      this.activeChunkTimings = synthesized.timings
-      this.activeChunkEntry = entry
-      this.activeWordTimingIndex = -1
-
-      this.updateSnapshot({
-        status: 'playing',
-        mode: this.mode,
-        itemIndex: entry.itemIndex,
-        itemCount: this.itemCount,
-        chunkIndex: entry.chunkIndex,
-        chunkCount: entry.chunkCount,
-        activeItemId: entry.itemId,
-        activeWord: null,
-        errorMessage: null,
-      })
-
-      source.start()
-      this.startWordLoop(session)
-    } catch (error: unknown) {
-      if (session !== this.sessionId) return
-      const message =
-        error instanceof Error && error.message
-          ? `Playback failed: ${error.message}`
-          : 'Playback failed'
-      this.updateSnapshot({
-        status: 'error',
-        activeWord: null,
-        errorMessage: message,
-      })
+      const delay = this.queue[this.cursor]!.pauseAfterMs
+      if (delay > 0) this.pauseTimer = this.scheduleTimer(advance, delay)
+      else advance()
     }
+
+    this.activeChunkWallAnchorSec = ctx.currentTime ?? 0
+    this.activeChunkMediaOffsetSec = start
+    this.activeWordTimingIndex = -1
+    this.pendingPause = false
+    source.start(0, start)
+    this.updateSnapshot({ status: paused ? 'paused' : 'playing', activeWord: null })
+    if (paused) this.syncWord()
+    else this.startWordLoop(session)
   }
 
   private updateSnapshot(partial: Partial<PlaybackSnapshot>): void {
@@ -665,5 +965,55 @@ export class PlaybackController {
     for (const listener of this.listeners) {
       listener(snap)
     }
+  }
+}
+
+/** Auditions have their own lifetime and never enter the reading queue. */
+export class VoicePreview {
+  private readonly cache = new Map<string, ArrayBuffer>()
+  private readonly synthesize: SynthesizeFn
+  private readonly createContext: () => AudioContextLike
+  private ctx?: AudioContextLike
+  private source?: AudioBufferSourceLike
+  private session = 0
+
+  constructor(synthesize: SynthesizeFn, createContext = (): AudioContextLike => new AudioContext()) {
+    this.synthesize = synthesize
+    this.createContext = createContext
+  }
+
+  stop(): void {
+    this.session++
+    if (this.source) {
+      this.source.onended = null
+      this.source.stop()
+      this.source.disconnect?.()
+      this.source = undefined
+    }
+  }
+
+  async play(voice: string, ended: () => void): Promise<void> {
+    this.stop()
+    const session = this.session
+    const ctx = this.ctx ??= this.createContext()
+    if (ctx.state === 'suspended') await ctx.resume()
+    let audio = this.cache.get(voice)
+    if (!audio) {
+      audio = normalizeSynthOutput(await this.synthesize(VOICE_SAMPLE_TEXT, { voice, speed: 1 })).audio
+      this.cache.set(voice, audio)
+    }
+    if (session !== this.session) return
+    const buffer = await ctx.decodeAudioData(audio.slice(0))
+    if (session !== this.session) return
+    const source = this.source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.connect(ctx.destination)
+    source.onended = () => {
+      if (session !== this.session) return
+      this.source = undefined
+      source.disconnect?.()
+      ended()
+    }
+    source.start()
   }
 }

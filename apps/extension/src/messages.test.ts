@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  fetchVoicesError, fetchVoicesRequest, fetchVoicesResult,
+  isFetchVoicesError, isFetchVoicesRequest, isFetchVoicesResult,
+  isTogglePlayPauseCommand, togglePlayPauseCommand,
   isSelectionReadingCommand,
   isSynthesizeError,
   isSynthesizeRequest,
   isSynthesizeResult,
-  isToggleTestbarCommand,
+  isTogglePlayerCommand,
   selectionReadingCommand,
   synthesizeError,
   synthesizeRequest,
   synthesizeResult,
-  toggleTestbarCommand,
+  togglePlayerCommand,
 } from './messages.ts'
 
 describe('message contract', () => {
@@ -22,10 +25,10 @@ describe('message contract', () => {
     expect(isSelectionReadingCommand({ type: 'other' })).toBe(false)
   })
 
-  it('builds and recognizes toggle-testbar command', () => {
-    expect(toggleTestbarCommand()).toEqual({ type: 'toggle-testbar-command' })
-    expect(isToggleTestbarCommand({ type: 'toggle-testbar-command' })).toBe(true)
-    expect(isToggleTestbarCommand({ type: 'other' })).toBe(false)
+  it('builds and recognizes toggle-player command', () => {
+    expect(togglePlayerCommand()).toEqual({ type: 'toggle-player-command' })
+    expect(isTogglePlayerCommand({ type: 'toggle-player-command' })).toBe(true)
+    expect(isTogglePlayerCommand({ type: 'other' })).toBe(false)
   })
 
   it('builds synthesize request with selection text', () => {
@@ -78,5 +81,29 @@ describe('message contract', () => {
       }),
     ).toBe(true)
     expect(isSynthesizeError({ type: 'synthesize-result' })).toBe(false)
+  })
+})
+
+describe('voice catalog and playback messages', () => {
+  it('recognizes play/pause separately from the toolbar toggle', () => {
+    expect(togglePlayPauseCommand().type).toBe('toggle-play-pause-command')
+    expect(isTogglePlayPauseCommand(togglePlayPauseCommand())).toBe(true)
+    expect(isTogglePlayPauseCommand(togglePlayerCommand())).toBe(false)
+  })
+
+  it('validates optional synthesis parameters', () => {
+    expect(isSynthesizeRequest(synthesizeRequest('Hi', { voice: 'am_puck', speed: 1.3 }))).toBe(true)
+    for (const bad of [{ voice: 2 }, { voice: '' }, { speed: 3 }, { speed: NaN }, { speed: '1' }]) {
+      expect(isSynthesizeRequest({ ...synthesizeRequest('Hi'), ...bad })).toBe(false)
+    }
+  })
+
+  it('checks request, result rows and typed failures', () => {
+    expect(isFetchVoicesRequest(fetchVoicesRequest())).toBe(true)
+    const result = fetchVoicesResult('af_heart', [{ id: 'af_heart', name: 'Heart', description: 'Warm' }])
+    expect(isFetchVoicesResult(result)).toBe(true)
+    expect(isFetchVoicesResult({ ...result, voices: [{ name: 'Heart' }] })).toBe(false)
+    expect(isFetchVoicesError(fetchVoicesError('server-unreachable'))).toBe(true)
+    expect(isFetchVoicesError(result)).toBe(false)
   })
 })

@@ -1,12 +1,17 @@
 import {
+  fetchVoicesError,
+  fetchVoicesResult,
+  isFetchVoicesRequest,
+  togglePlayPauseCommand,
   isDebugWordMessage,
   isSynthesizeRequest,
   selectionReadingCommand,
   synthesizeError,
   synthesizeResult,
-  toggleTestbarCommand,
+  togglePlayerCommand,
 } from './messages.ts'
 import {
+  fetchVoices,
   sendDebugWord,
   ServerUnreachableError,
   SynthesisFailedError,
@@ -62,12 +67,12 @@ async function sendToActiveTab(message: unknown): Promise<void> {
 
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id == null) return
-  void sendToTabWithAutoInject(tab.id, toggleTestbarCommand())
+  void sendToTabWithAutoInject(tab.id, togglePlayerCommand())
 })
 
 chrome.commands.onCommand.addListener((command) => {
-  if (command !== SPEAK_SELECTION_COMMAND) return
-  void sendToActiveTab(selectionReadingCommand())
+  if (command === SPEAK_SELECTION_COMMAND) void sendToActiveTab(selectionReadingCommand())
+  if (command === 'toggle-play-pause') void sendToActiveTab(togglePlayPauseCommand())
 })
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -81,23 +86,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return
   }
 
-  if (!isSynthesizeRequest(message)) return
+  if (!isFetchVoicesRequest(message) && !isSynthesizeRequest(message)) return
 
-  void synthesizeSelectionWithTimings(message.text)
-    .then(({ audio, timings }) => {
-      sendResponse(synthesizeResult(audio, timings))
-    })
-    .catch((error: unknown) => {
-      if (
-        error instanceof ServerUnreachableError ||
-        error instanceof SynthesisFailedError
-      ) {
-        sendResponse(synthesizeError(error.kind, error.message))
-        return
-      }
-      console.error('Read2Me: /tts failed', error)
-      sendResponse(synthesizeError('synthesis-failed', 'Synthesis failed'))
-    })
+  const voices = isFetchVoicesRequest(message)
+  const result = voices
+    ? fetchVoices().then(({ defaultVoice, voices }) => fetchVoicesResult(defaultVoice, voices))
+    : synthesizeSelectionWithTimings(message.text, {
+        voice: message.voice,
+        speed: message.speed,
+      }).then(({ audio, timings }) => synthesizeResult(audio, timings))
 
+  result.then(sendResponse, (error: unknown) => {
+    const buildError = voices ? fetchVoicesError : synthesizeError
+    if (error instanceof ServerUnreachableError || error instanceof SynthesisFailedError) {
+      sendResponse(buildError(error.kind, error.message))
+    } else {
+      sendResponse(buildError('synthesis-failed'))
+    }
+  })
   return true
 })

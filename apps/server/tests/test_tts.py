@@ -25,17 +25,17 @@ class FakeEngine:
 
     def __init__(self, *, delay_s: float = 0.0) -> None:
         self.delay_s = delay_s
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple[str, str, float]] = []
         self._inflight = 0
         self.max_inflight = 0
         self._counter_lock = threading.Lock()
 
-    def synthesize(self, text: str, voice: str) -> SynthesisResult:
+    def synthesize(self, text: str, voice: str, speed: float) -> SynthesisResult:
         with self._counter_lock:
             self._inflight += 1
             self.max_inflight = max(self.max_inflight, self._inflight)
         try:
-            self.calls.append((text, voice))
+            self.calls.append((text, voice, speed))
             if self.delay_s:
                 time.sleep(self.delay_s)
             # 100 ms of silence at 24 kHz — valid mono float PCM for WAV encode.
@@ -79,7 +79,7 @@ def test_tts_returns_wav_with_default_voice(client) -> None:
     assert data.dtype == np.int16
     assert data.size > 0
 
-    assert fake_engine.calls == [("Hello from Read2Me", "af_heart")]
+    assert fake_engine.calls == [("Hello from Read2Me", "af_heart", 1.0)]
 
 
 def test_tts_passes_explicit_voice(client) -> None:
@@ -90,7 +90,7 @@ def test_tts_passes_explicit_voice(client) -> None:
     )
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("audio/wav")
-    assert fake_engine.calls == [("Hi", "am_michael")]
+    assert fake_engine.calls == [("Hi", "am_michael", 1.0)]
 
 
 @pytest.mark.parametrize("text", ["", "   ", "\n\t"])
@@ -123,7 +123,7 @@ def test_tts_rejects_unknown_voice(client) -> None:
 
 def test_tts_synthesis_failure_returns_500(fake_engine: FakeEngine) -> None:
     class BoomEngine(FakeEngine):
-        def synthesize(self, text: str, voice: str) -> SynthesisResult:
+        def synthesize(self, text: str, voice: str, speed: float) -> SynthesisResult:
             raise RuntimeError("kokoro blew up")
 
     application = create_app(engine_factory=lambda: BoomEngine())
@@ -174,7 +174,7 @@ def test_engine_dependency_can_be_overridden(fake_engine: FakeEngine) -> None:
         response = test_client.post("/tts", json={"text": "override me"})
 
     assert response.status_code == 200
-    assert other.calls == [("override me", "af_heart")]
+    assert other.calls == [("override me", "af_heart", 1.0)]
     assert fake_engine.calls == []
 
 
@@ -284,7 +284,7 @@ def test_extract_word_timings_merges_subtokens_and_maps_offsets() -> None:
 
 def test_tts_includes_word_timings_header_when_available() -> None:
     class TimedEngine(FakeEngine):
-        def synthesize(self, text: str, voice: str) -> SynthesisResult:
+        def synthesize(self, text: str, voice: str, speed: float) -> SynthesisResult:
             audio = np.zeros(SAMPLE_RATE // 10, dtype=np.float32)
             return SynthesisResult(
                 audio=audio,
@@ -315,3 +315,45 @@ def test_debug_word_endpoint_prints_transcript(client, capsys) -> None:
     assert r3.status_code == 204
     captured = capsys.readouterr()
     assert "[read2me] Hello world " in captured.out
+
+
+@pytest.mark.parametrize("speed", [0.5, 1.3, 2.5])
+def test_speed_forwarded(client, speed: float) -> None:
+    http, engine, _ = client
+    assert http.post("/tts", json={"text": "Hi", "speed": speed}).status_code == 200
+    assert engine.calls == [("Hi", "af_heart", speed)]
+
+
+@pytest.mark.parametrize("speed", [0.49, 2.51])
+def test_invalid_speed(client, speed: float) -> None:
+    http, engine, _ = client
+    assert http.post("/tts", json={"text": "Hi", "speed": speed}).status_code == 422
+    assert not engine.calls
+
+
+def test_voices(client) -> None:
+    http, _, _ = client
+    assert http.get("/voices").json() == {
+        "default": "af_heart",
+        "voices": [
+            {"id": "af_heart", "name": "Heart", "description": "Warm · US Female"},
+            {"id": "af_bella", "name": "Bella", "description": "Bright · US Female"},
+            {"id": "af_nicole", "name": "Nicole", "description": "Soft · US Female"},
+            {"id": "af_aoede", "name": "Aoede", "description": "Clear · US Female"},
+            {"id": "am_michael", "name": "Michael", "description": "Deep · US Male"},
+            {"id": "am_fenrir", "name": "Fenrir", "description": "Crisp · US Male"},
+            {"id": "am_puck", "name": "Puck", "description": "Lively · US Male"},
+        ],
+    }
+
+
+def test_engine_validates_and_passes_native_speed() -> None:
+    from unittest.mock import Mock
+    from engine import Engine
+
+    engine = Engine.__new__(Engine)
+    engine._pipeline = Mock(return_value=[SimpleNamespace(audio=[0.0])])
+    engine.synthesize("Hi", "af_heart", 1.5)
+    engine._pipeline.assert_called_once_with("Hi", voice="af_heart", speed=1.5)
+    with pytest.raises(ValueError, match="speed"):
+        engine.synthesize("Hi", "af_heart", 2.6)
