@@ -1,12 +1,20 @@
-import { defineManifest } from '@crxjs/vite-plugin'
+import { defineManifest, type ManifestV3Export } from '@crxjs/vite-plugin'
 
-export default defineManifest({
+// CRXJS doesn't yet type Chrome's structured clone messaging option.
+type Read2MeManifest = ManifestV3Export & { message_serialization: 'structured_clone' }
+
+const manifest = {
   manifest_version: 3,
+  minimum_chrome_version: '148',
+  message_serialization: 'structured_clone',
   name: 'Read2Me',
   version: '0.0.0',
   description: 'Local-first read-aloud for the web',
-  permissions: ['activeTab'],
+  permissions: ['activeTab', 'scripting'],
   host_permissions: ['http://127.0.0.1:8000/*'],
+  action: {
+    default_title: 'Toggle Read2Me test bar',
+  },
   background: {
     service_worker: 'src/background.ts',
     type: 'module',
@@ -21,9 +29,11 @@ export default defineManifest({
     'speak-selection': {
       suggested_key: {
         default: 'Ctrl+Shift+M',
-        mac: 'Ctrl+Command+M',
+        mac: 'MacCtrl+Command+M',
       },
       description: 'Speak the current text selection',
     },
   },
-})
+} satisfies Read2MeManifest
+
+export default defineManifest(manifest)

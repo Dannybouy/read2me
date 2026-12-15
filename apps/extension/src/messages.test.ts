@@ -4,10 +4,12 @@ import {
   isSynthesizeError,
   isSynthesizeRequest,
   isSynthesizeResult,
+  isToggleTestbarCommand,
   selectionReadingCommand,
   synthesizeError,
   synthesizeRequest,
   synthesizeResult,
+  toggleTestbarCommand,
 } from './messages.ts'
 
 describe('message contract', () => {
@@ -18,6 +20,12 @@ describe('message contract', () => {
   it('recognizes selection-reading command', () => {
     expect(isSelectionReadingCommand({ type: 'selection-reading-command' })).toBe(true)
     expect(isSelectionReadingCommand({ type: 'other' })).toBe(false)
+  })
+
+  it('builds and recognizes toggle-testbar command', () => {
+    expect(toggleTestbarCommand()).toEqual({ type: 'toggle-testbar-command' })
+    expect(isToggleTestbarCommand({ type: 'toggle-testbar-command' })).toBe(true)
+    expect(isToggleTestbarCommand({ type: 'other' })).toBe(false)
   })
 
   it('builds synthesize request with selection text', () => {
