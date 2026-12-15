@@ -10,10 +10,10 @@ const manifest = {
   name: 'Read2Me',
   version: '0.0.0',
   description: 'Local-first read-aloud for the web',
-  permissions: ['activeTab', 'scripting'],
+  permissions: ['activeTab', 'scripting', 'storage'],
   host_permissions: ['http://127.0.0.1:8000/*'],
   action: {
-    default_title: 'Toggle Read2Me test bar',
+    default_title: 'Toggle Read2Me',
   },
   background: {
     service_worker: 'src/background.ts',
@@ -26,6 +26,13 @@ const manifest = {
     },
   ],
   commands: {
+    'toggle-play-pause': {
+      suggested_key: {
+        default: 'Ctrl+Shift+P',
+        mac: 'MacCtrl+Command+P',
+      },
+      description: 'Play or pause reading the current page',
+    },
     'speak-selection': {
       suggested_key: {
         default: 'Ctrl+Shift+M',

@@ -12,7 +12,7 @@ export function showNotice(message: string): void {
     'style',
     [
       'position:fixed',
-      'bottom:24px',
+      'bottom:98px',
       'left:50%',
       'transform:translateX(-50%)',
       'z-index:2147483647',

@@ -567,3 +567,13 @@ export function findBlockIndexForElement(blocks: Block[], target: EventTarget | 
   }
   return -1
 }
+
+export function isReadableArticle(blocks: Pick<Block, 'text'>[]): boolean {
+  if (blocks.length < 3) return false
+  let words = 0
+  for (const block of blocks) {
+    words += block.text.match(/\S+/g)?.length ?? 0
+    if (words >= 180) return true
+  }
+  return false
+}

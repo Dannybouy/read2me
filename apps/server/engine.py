@@ -14,16 +14,28 @@ SAMPLE_RATE = 24_000
 DEFAULT_VOICE = "af_heart"
 MAX_TEXT_LENGTH = 5_000
 
-# American English (lang_code='a') — M0 audition set; /tts allow-list.
-ALLOWED_VOICES: tuple[str, ...] = (
-    DEFAULT_VOICE,
-    "af_bella",
-    "af_nicole",
-    "af_aoede",
-    "am_michael",
-    "am_fenrir",
-    "am_puck",
+MIN_SPEED = 0.5
+MAX_SPEED = 2.5
+DEFAULT_SPEED = 1.0
+
+
+@dataclass(frozen=True)
+class VoiceInfo:
+    id: str
+    name: str
+    description: str
+
+
+VOICE_CATALOG = (
+    VoiceInfo(DEFAULT_VOICE, "Heart", "Warm · US Female"),
+    VoiceInfo("af_bella", "Bella", "Bright · US Female"),
+    VoiceInfo("af_nicole", "Nicole", "Soft · US Female"),
+    VoiceInfo("af_aoede", "Aoede", "Clear · US Female"),
+    VoiceInfo("am_michael", "Michael", "Deep · US Male"),
+    VoiceInfo("am_fenrir", "Fenrir", "Crisp · US Male"),
+    VoiceInfo("am_puck", "Puck", "Lively · US Male"),
 )
+ALLOWED_VOICES = tuple(voice.id for voice in VOICE_CATALOG)
 
 _WORD_CHAR_RE = re.compile(r"[A-Za-z0-9]")
 _EDGE_PUNCT_RE = re.compile(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$")
@@ -148,12 +160,15 @@ class Engine:
                 f"Failed to load Kokoro Engine (lang_code={lang_code!r}): {exc}"
             ) from exc
 
-    def synthesize(self, text: str, voice: str) -> SynthesisResult:
+    def synthesize(self, text: str, voice: str, speed: float = DEFAULT_SPEED) -> SynthesisResult:
         """Synthesize `text` with `voice` into a single audio buffer with word timings."""
         if not text.strip():
             raise ValueError("text must be non-empty")
         if not voice.strip():
             raise ValueError("voice must be non-empty")
+
+        if not MIN_SPEED <= speed <= MAX_SPEED:
+            raise ValueError(f"speed must be between {MIN_SPEED} and {MAX_SPEED}")
 
         chunks: list[np.ndarray] = []
         all_timings: list[WordTiming] = []
@@ -161,7 +176,7 @@ class Engine:
         search_cursor = 0
 
         try:
-            for result in self._pipeline(text, voice=voice):
+            for result in self._pipeline(text, voice=voice, speed=speed):
                 audio = getattr(result, "audio", None)
                 if audio is None:
                     continue

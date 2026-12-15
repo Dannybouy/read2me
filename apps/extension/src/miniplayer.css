@@ -1,0 +1,113 @@
+.stage {
+  --r2m-face:#1d2427; --r2m-type:#f0f6f4; --r2m-accent:#2dd4bf; --r2m-on-accent:#0c302e;
+  --r2m-soft:rgba(255,255,255,.08); --r2m-edge:rgba(255,255,255,.16);
+  --r2m-shadow:0 8px 26px rgba(0,0,0,.28),0 2px 6px rgba(0,0,0,.16);
+  --r2m-ease:cubic-bezier(.22,1,.36,1);
+  width:min(404px,calc(100vw - 24px)); color:var(--r2m-type); font:550 13px/1.3 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums; user-select:none; transition:width .26s var(--r2m-ease);
+}
+.stage.dark {
+  --r2m-face:#222a30; --r2m-type:#f0f6f4; --r2m-accent:#2dd4bf; --r2m-on-accent:#082320;
+  --r2m-soft:rgba(255,255,255,.11); --r2m-edge:rgba(255,255,255,.22);
+  --r2m-shadow:0 12px 34px rgba(0,0,0,.58),0 0 0 1px rgba(255,255,255,.08);
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+.shell, .panel { background:var(--r2m-face); border:1px solid var(--r2m-edge) }
+.shell {
+  overflow:clip; height:58px; border-radius:99px; display:flex; align-items:center;
+  justify-content:center; gap:6px; box-shadow:var(--r2m-shadow);
+}
+button {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px; border:0;
+  border-radius:9px; padding:0; background:transparent; color:inherit; font:inherit;
+  cursor:pointer; transition:background-color .16s,transform .16s var(--r2m-ease);
+}
+button:focus-visible { outline:2px solid var(--r2m-accent); outline-offset:1px }
+button:disabled { opacity:.42; cursor:default }
+button:where(:not(:disabled)):hover, button[aria-expanded=true] { background:var(--r2m-soft) }
+.shell button { height:34px; min-width:32px; border-radius:99px; flex:none }
+.shell .primary, .panel .choice { background:var(--r2m-accent); color:var(--r2m-on-accent) }
+.shell .primary { height:42px; width:42px }
+.primary:hover, .panel .choice:hover { background:var(--r2m-accent); filter:brightness(1.06); transform:scale(1.04) }
+.primary:active { transform:scale(.94) }
+.primary svg { width:20px; height:20px }
+.skip svg { width:22px; height:22px }
+.close { opacity:.72 }
+.close:hover { opacity:1 }
+.rule { height:20px; width:1px; margin:0 3px; background:var(--r2m-edge) }
+.time { white-space:nowrap; opacity:.8; width:44px; text-align:center; font:12px ui-monospace,monospace }
+.speed { width:48px }
+.shell .voice { padding:0 10px; background:var(--r2m-soft); min-width:80px; height:30px; font-size:12px }
+.voice svg { width:13px; height:13px }
+.voice:hover { box-shadow:0 0 0 1px var(--r2m-edge) }
+.active .voice { opacity:.8 }
+.listen { display:none; white-space:nowrap; font-weight:600 }
+.listen span { opacity:.8; font-size:12px; font-weight:500 }
+.stage:not(.active,:hover,:focus-within,.open) { width:144px }
+.stage:not(.active,:hover,:focus-within,.open) .extra { display:none }
+.stage:not(.active,:hover,:focus-within,.open) .listen { display:flex }
+.stage:not(.active) .primary { width:36px; height:36px }
+.extra { animation:appear .2s var(--r2m-ease) }
+/* Keep the play target under the pointer while the idle capsule expands. */
+@media(min-width:440px) {
+  .stage:not(.active) .voice { order:-2 }
+  .stage:not(.active) .back { order:-1 }
+  .stage:not(.active) .listen { display:flex }
+  .stage:not(.active) :is(.rule,.time) { display:none }
+}
+@media(max-width:420px) {
+  .shell { gap:2px }
+  .shell .voice { min-width:0; padding:0 6px }
+  .rule { display:none }
+  .shell .speed { width:41px }
+  .shell button { min-width:28px }
+  .shell .primary { width:36px; height:36px }
+  .time { width:36px; font-size:11px }
+}
+@media(max-width:335px) {
+  .shell .voice svg { display:none }
+  .shell .voice { max-width:50px; padding:0; font-size:11px }
+  .shell { gap:0 }
+}
+.panel {
+  position:absolute; bottom:70px; left:50%; transform:translateX(-50%); padding:14px;
+  width:min(304px,calc(100vw - 24px)); max-height:calc(100dvh - 112px); overflow:auto;
+  overscroll-behavior:contain; border-radius:18px; box-shadow:var(--r2m-shadow);
+  animation:appear .2s var(--r2m-ease);
+}
+.panel-head,.steps,.presets,.actions,.voice-row,.message { display:flex; align-items:center; gap:6px }
+.panel-head,.steps,.presets { justify-content:space-between }
+.panel-head { padding:2px 4px 12px }
+h3 { margin:0; font-size:15px; letter-spacing:-.25px }
+small { opacity:.72; font-size:11px; font-weight:450 }
+.presets { gap:3px }
+.presets button { height:32px; flex:1; font-size:12px; background:var(--r2m-soft) }
+.steps,.sample { margin-top:12px; border-top:1px solid var(--r2m-edge); padding-top:12px }
+.steps button { width:40px; height:32px; border:1px solid var(--r2m-edge); font-size:20px }
+output { font-size:17px }
+.pick { flex:1; min-height:44px; text-align:left; justify-content:space-between; padding:4px 8px }
+.pick small { display:block; line-height:1.5 }
+.pick[aria-pressed=true] { background:var(--r2m-soft) }
+.pick svg,.message svg { color:var(--r2m-accent) }
+.preview { width:32px; height:32px; border-radius:50%; border:1px solid var(--r2m-edge) }
+.preview svg { width:14px; height:14px }
+.preview.playing { color:var(--r2m-accent); background:var(--r2m-soft) }
+.preview.playing:hover .eq,.preview.playing:not(:hover) svg { display:none }
+.eq { display:flex; height:16px; gap:2px; align-items:center }
+.eq i { width:2px; height:14px; border-radius:2px; background:currentColor; animation:beat .38s ease-in-out infinite alternate }
+.eq i:nth-child(2) { animation-delay:-.3s }
+.eq i:nth-child(3) { animation-delay:-.2s }
+.sample { padding-inline:4px; font:italic 15px/1.38 Georgia,serif }
+.message { gap:10px; margin:3px 2px 15px; font-size:14px; letter-spacing:-.2px }
+.actions button { flex:auto; height:34px; font-size:12px }
+.actions .copy { border:1px solid var(--r2m-edge); font:12px ui-monospace,monospace }
+.fallback { margin-top:10px; width:100%; height:28px }
+.spinner { width:16px; height:16px; border:2px solid; border-right-color:transparent;
+  border-radius:50%; animation:spin .7s linear infinite }
+@keyframes spin { to { transform:rotate(360deg) } }
+@keyframes beat { from { transform:scaleY(.25) } to { transform:scaleY(1) } }
+@keyframes appear { from { opacity:0; translate:0 4px } }
+@media(prefers-reduced-motion:reduce) {
+  *, .stage { transition:none !important; animation:none !important }
+}
