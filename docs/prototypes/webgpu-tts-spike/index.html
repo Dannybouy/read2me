@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Read2Me — In-Browser WebGPU Kokoro Benchmark</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <div>
+          <p class="eyebrow">Read2Me · Distribution Research Spike #1</p>
+          <h1>In-Browser Kokoro-82M Benchmark</h1>
+          <p class="subtitle">
+            Tests <code>onnx-community/Kokoro-82M-v1.0-ONNX-timestamped</code> running 100% locally in Chrome
+            (WebGPU / WASM) with native <code>pred_dur</code> word-level timestamps — plus optional A/B against your local Python server.
+          </p>
+        </div>
+        <div class="env-pills" id="env-pills">
+          <span class="pill" id="pill-webgpu">Checking WebGPU…</span>
+          <span class="pill" id="pill-coi">Checking COI…</span>
+          <span class="pill" id="pill-local">Checking Local Server…</span>
+        </div>
+      </header>
+
+      <section class="card controls-card">
+        <div class="controls-grid">
+          <label class="field">
+            <span>Device</span>
+            <select id="device">
+              <option value="webgpu" selected>WebGPU (GPU)</option>
+              <option value="wasm">WASM (CPU fallback)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Quantization (dtype)</span>
+            <select id="dtype">
+              <option value="fp32">fp32 (~326 MB · WebGPU safest)</option>
+              <option value="fp16">fp16 (~163 MB)</option>
+              <option value="q8" selected>q8 (~92 MB · smallest full-8bit)</option>
+              <option value="q4f16">q4f16 (~154 MB)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Voice</span>
+            <select id="voice">
+              <option value="af_heart" selected>Heart (af_heart · US Female)</option>
+              <option value="af_bella">Bella (af_bella · US Female)</option>
+              <option value="af_nicole">Nicole (af_nicole · US Female)</option>
+              <option value="af_aoede">Aoede (af_aoede · US Female)</option>
+              <option value="am_michael">Michael (am_michael · US Male)</option>
+              <option value="am_fenrir">Fenrir (am_fenrir · US Male)</option>
+              <option value="am_puck">Puck (am_puck · US Male)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Speed: <strong id="speed-value">1.00×</strong></span>
+            <input id="speed" type="range" min="0.6" max="2.0" step="0.05" value="1.0" />
+          </label>
+        </div>
+
+        <div class="actions-row">
+          <button id="btn-load" class="btn btn-secondary">Load / Switch Model</button>
+          <button id="btn-speak" class="btn btn-primary" disabled>Synthesize &amp; Play (Browser)</button>
+          <button id="btn-speak-local" class="btn btn-ghost" disabled title="Requires `make dev-server` running on 127.0.0.1:8000">
+            A/B Play (Local Python Server)
+          </button>
+          <button id="btn-stop" class="btn btn-danger" disabled>Stop</button>
+          <span class="status-text" id="status-text">Idle — click “Load / Switch Model” to begin.</span>
+        </div>
+
+        <div class="progress-wrap hidden" id="progress-wrap">
+          <div class="progress-meta">
+            <span id="progress-file">Preparing…</span>
+            <span id="progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="metrics-grid">
+        <div class="metric-card">
+          <span class="metric-label">Model Load</span>
+          <strong class="metric-value" id="metric-load">—</strong>
+          <span class="metric-sub" id="metric-load-sub">Not loaded</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Synthesis Time</span>
+          <strong class="metric-value" id="metric-synth">—</strong>
+          <span class="metric-sub" id="metric-audio-dur">Audio duration: —</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Real-Time Factor (RTF)</span>
+          <strong class="metric-value" id="metric-rtf">—</strong>
+          <span class="metric-sub" id="metric-rtf-sub">&lt; 1.0× = faster than realtime</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Word Timings</span>
+          <strong class="metric-value" id="metric-words">—</strong>
+          <span class="metric-sub" id="metric-words-sub">Check Shift+Esc for Chrome RAM</span>
+        </div>
+      </section>
+
+      <section class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h2>Input Text</h2>
+            <div class="presets">
+              <button class="chip" data-preset="short">Short</button>
+              <button class="chip" data-preset="article">Article Paragraph</button>
+              <button class="chip" data-preset="tricky">Tricky Punctuation</button>
+            </div>
+          </div>
+          <textarea id="input-text" rows="7"></textarea>
+          <p class="hint">
+            Tip: Compare <strong>WebGPU + fp32</strong> vs <strong>WebGPU + q8</strong> vs <strong>WASM + q8</strong>.
+            Check Chrome Task Manager (<code>Shift+Esc</code> on Windows/Linux or <em>Window → Task Manager</em> on macOS) to inspect memory.
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Live Word-Sync Highlight Preview</h2>
+            <span class="badge" id="playback-badge">Stopped</span>
+          </div>
+          <div id="highlight-stage" class="highlight-stage">
+            Synthesize a passage to test live word-by-word highlight synchronization.
+          </div>
+          <div class="debug-line" id="debug-line"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Benchmark Run Log</h2>
+          <button id="btn-clear-log" class="chip">Clear</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Backend</th>
+                <th>dtype</th>
+                <th>Voice</th>
+                <th>Speed</th>
+                <th>Chars</th>
+                <th>Synth (ms)</th>
+                <th>Audio (s)</th>
+                <th>RTF</th>
+                <th>Words Timed</th>
+              </tr>
+            </thead>
+            <tbody id="run-log-body">
+              <tr class="empty-row">
+                <td colspan="9">No runs yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

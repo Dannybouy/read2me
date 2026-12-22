@@ -20,7 +20,7 @@ it('routes commands through the worker, retries offline speech and resets dismis
   const toolbar = vi.fn()
   const settings = { speed: 1.4, voice: 'af_bella' }
   vi.stubGlobal('chrome', {
-    storage: { local: { get: async () => settings } },
+    storage: { local: { get: async () => ({ ...settings, engineMode: 'server' }) } },
     runtime: {
       id: 'read2me',
       onMessage: { addListener: (listener: typeof listeners[number]) => listeners.push(listener) },

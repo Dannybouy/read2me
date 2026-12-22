@@ -1,3 +1,5 @@
+import type { EngineMode } from './settings.ts'
+
 export type WordTiming = {
   word: string
   start: number
@@ -12,9 +14,9 @@ export type TogglePlayerCommand = { type: 'toggle-player-command' }
 
 export type TogglePlayPauseCommand = { type: 'toggle-play-pause-command' }
 export type SynthesisOptions = { voice?: string; speed?: number }
-export type SynthesizeRequest = { type: 'synthesize'; text: string } & SynthesisOptions
+export type SynthesizeRequest = { type: 'synthesize'; text: string; engineMode?: EngineMode } & SynthesisOptions
 export type VoiceInfo = { id: string; name: string; description: string }
-export type FetchVoicesRequest = { type: 'fetch-voices' }
+export type FetchVoicesRequest = { type: 'fetch-voices'; engineMode?: EngineMode }
 export type FetchVoicesResult = {
   type: 'fetch-voices-result'
   defaultVoice: string
@@ -86,12 +88,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-export function fetchVoicesRequest(): FetchVoicesRequest {
-  return { type: 'fetch-voices' }
+function validMode(value: unknown): boolean {
+  return value === undefined || value === 'browser' || value === 'server'
+}
+
+export function fetchVoicesRequest(engineMode?: EngineMode): FetchVoicesRequest {
+  return { type: 'fetch-voices', engineMode }
 }
 
 export function isFetchVoicesRequest(msg: unknown): msg is FetchVoicesRequest {
-  return isRecord(msg) && msg.type === 'fetch-voices'
+  return isRecord(msg) && msg.type === 'fetch-voices' && validMode(msg.engineMode)
 }
 
 export function fetchVoicesResult(defaultVoice: string, voices: VoiceInfo[]): FetchVoicesResult {
@@ -122,13 +128,13 @@ export function isFetchVoicesError(msg: unknown): msg is FetchVoicesError {
     typeof msg.message === 'string'
 }
 
-export function synthesizeRequest(text: string, options: SynthesisOptions = {}): SynthesizeRequest {
+export function synthesizeRequest(text: string, options: Omit<SynthesizeRequest, 'type' | 'text'> = {}): SynthesizeRequest {
   return { type: 'synthesize', text, ...options }
 }
 
 export function isSynthesizeRequest(msg: unknown): msg is SynthesizeRequest {
   return (
-    isRecord(msg) && msg.type === 'synthesize' && typeof msg.text === 'string' &&
+    isRecord(msg) && msg.type === 'synthesize' && validMode(msg.engineMode) && typeof msg.text === 'string' &&
     (msg.voice === undefined || (typeof msg.voice === 'string' && !!msg.voice.trim())) &&
     (msg.speed === undefined || (typeof msg.speed === 'number' && msg.speed >= 0.5 && msg.speed <= 2.5))
   )
@@ -198,4 +204,22 @@ export function isSynthesizeError(msg: unknown): msg is SynthesizeError {
     'message' in msg &&
     typeof msg.message === 'string'
   )
+}
+
+export type OffscreenRequest = {
+  type: 'offscreen-synthesize'
+  request: SynthesizeRequest
+  tabId?: number
+}
+
+export function isOffscreenRequest(msg: unknown): msg is OffscreenRequest {
+  return isRecord(msg) && msg.type === 'offscreen-synthesize' && isSynthesizeRequest(msg.request) &&
+    (msg.tabId === undefined || Number.isInteger(msg.tabId))
+}
+
+export type EngineProgress = { type: 'engine-progress'; tabId: number; status: string }
+
+export function isEngineProgress(msg: unknown): msg is EngineProgress {
+  return isRecord(msg) && msg.type === 'engine-progress' &&
+    Number.isInteger(msg.tabId) && typeof msg.status === 'string'
 }

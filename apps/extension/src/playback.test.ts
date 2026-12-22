@@ -312,8 +312,8 @@ describe('playback clock and seeking', () => {
     expect(sources[0]?.stopped).toBe(true)
     expect(sources[1]?.playbackRate?.value).toBe(1)
     expect(sources[1]?.start).toHaveBeenCalledWith(0, 1)
-    expect(synthesize).toHaveBeenCalledWith(items[0]!.text, { speed: 2, voice: 'af_heart' })
-    expect(synthesize).toHaveBeenCalledWith(items[1]!.text, { speed: 2, voice: 'af_heart' })
+    expect(synthesize).toHaveBeenCalledWith(items[0]!.text, { speed: 2, voice: 'af_heart', engineMode: 'browser' })
+    expect(synthesize).toHaveBeenCalledWith(items[1]!.text, { speed: 2, voice: 'af_heart', engineMode: 'browser' })
 
     // Pause on word 2, drop speed 2.0x -> 1.0x while paused, then resume at natural 1.0x pitch from word 2.
     await controller.pause()
@@ -390,7 +390,19 @@ describe('playback clock and seeking', () => {
       controller.stop()
     }
     expect(synthesize).toHaveBeenCalledTimes(3)
-    expect(synthesize).toHaveBeenLastCalledWith(items[0]!.text, { voice: 'af_bella', speed: 2.5 })
+    expect(synthesize).toHaveBeenLastCalledWith(items[0]!.text, { voice: 'af_bella', speed: 2.5, engineMode: 'browser' })
+  })
+
+  it('keeps the selected engine on stop and separates cached audio by engine', async () => {
+    const { controller, synthesize } = setup()
+    for (const mode of ['browser', 'server', 'browser'] as const) {
+      controller.setEngineMode(mode)
+      await controller.start(items.slice(0, 1))
+      controller.stop()
+      expect(controller.getSnapshot().engineMode).toBe(mode)
+    }
+    expect(synthesize).toHaveBeenCalledTimes(2)
+    expect(synthesize).toHaveBeenLastCalledWith(items[0].text, expect.objectContaining({ engineMode: 'server' }))
   })
 
   it.each(['server-unreachable', 'synthesis-failed'])('retains %s for retry', async kind => {
@@ -411,6 +423,8 @@ describe('playback clock and seeking', () => {
     expect(sources[0]?.stopped).toBe(true)
     await preview.play('af_heart', ended)
     expect(synthesize).toHaveBeenCalledTimes(2)
+    await preview.play('af_heart', ended, 'server')
+    expect(synthesize).toHaveBeenCalledTimes(3)
     sources.at(-1)?.triggerEnded()
     expect(ended).toHaveBeenCalledOnce()
   })

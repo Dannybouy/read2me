@@ -4,3 +4,9 @@ packages:
 
 # Vite 8 / Rolldown ship frequently; the default 24h gate blocks fresh installs.
 minimumReleaseAge: 0
+
+# The extension uses the prebuilt web runtime only.
+allowBuilds:
+  onnxruntime-node: false
+  protobufjs: false
+  sharp: false

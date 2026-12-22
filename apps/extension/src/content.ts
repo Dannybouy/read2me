@@ -4,6 +4,7 @@ import { HoverPlay } from './hoverplay.ts'
 import {
   debugWordMessage,
   fetchVoicesRequest,
+  isEngineProgress,
   isFetchVoicesError,
   isFetchVoicesResult,
   isSelectionReadingCommand,
@@ -17,7 +18,7 @@ import { MiniPlayer } from './miniplayer.ts'
 import { showNotice } from './notice.ts'
 import { estimateReadingSeconds, isReading, PlaybackController, VoicePreview } from './playback.ts'
 import { selectionForSpeech } from './selection.ts'
-import { loadSettings, saveSettings, type Settings } from './settings.ts'
+import { loadSettings, saveSettings, type EngineMode, type Settings } from './settings.ts'
 
 const INIT_FLAG = '__read2meContentInitialized'
 
@@ -28,8 +29,8 @@ async function synthesizeViaBackground(text: string, settings: Settings) {
   return { audio: response.audio, timings: response.timings ?? [] }
 }
 
-async function loadVoices() {
-  const response: unknown = await chrome.runtime.sendMessage(fetchVoicesRequest())
+async function loadVoices(engineMode: EngineMode) {
+  const response: unknown = await chrome.runtime.sendMessage(fetchVoicesRequest(engineMode))
   if (isFetchVoicesError(response)) throw response
   if (!isFetchVoicesResult(response)) throw new Error('Invalid voice catalog')
   return response.voices
@@ -56,8 +57,12 @@ function initRead2Me(): void {
   const preview = new VoicePreview(synthesizeViaBackground)
   const controller = new PlaybackController({
     synthesize: synthesizeViaBackground,
-    onWordChange: (word, newBlock) => logDebugWord(word.word, { newBlock }),
-    onSessionFinish: () => logDebugWord('', { done: true }),
+    onWordChange: (word, newBlock) => {
+      if (controller.getSnapshot().engineMode === 'server') logDebugWord(word.word, { newBlock })
+    },
+    onSessionFinish: () => {
+      if (controller.getSnapshot().engineMode === 'server') logDebugWord('', { done: true })
+    },
   })
 
   function refreshBlocks(): void {
@@ -120,8 +125,12 @@ function initRead2Me(): void {
       controller.setVoice(voice)
       void saveSettings(controller.getSnapshot())
     },
-    loadVoices,
-    preview: (voice, ended) => preview.play(voice, ended),
+    setEngineMode: mode => {
+      controller.setEngineMode(mode)
+      void saveSettings(controller.getSnapshot())
+    },
+    loadVoices: () => loadVoices(controller.getSnapshot().engineMode),
+    preview: (voice, ended) => preview.play(voice, ended, controller.getSnapshot().engineMode),
     stopPreview: () => preview.stop(),
     notice: showNotice,
   })
@@ -153,7 +162,8 @@ function initRead2Me(): void {
     followUp = window.setTimeout(autoDock, 500)
   }
 
-  const ready = loadSettings().then(({ voice, speed }) => {
+  const ready = loadSettings().then(({ voice, speed, engineMode }) => {
+    controller.setEngineMode(engineMode)
     controller.setVoice(voice)
     controller.setSpeed(speed)
     checkPage()
@@ -173,7 +183,9 @@ function initRead2Me(): void {
   })
 
   chrome.runtime.onMessage.addListener(message => {
-    if (isSelectionReadingCommand(message)) {
+    if (isEngineProgress(message)) {
+      player.progress(message.status)
+    } else if (isSelectionReadingCommand(message)) {
       const text = selectionForSpeech(window.getSelection()?.toString() ?? '')
       if (!text) return showNotice('Nothing selected')
       void ready.then(() => {

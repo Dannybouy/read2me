@@ -10,8 +10,11 @@ const manifest = {
   name: 'Read2Me',
   version: '0.0.0',
   description: 'Local-first read-aloud for the web',
-  permissions: ['activeTab', 'scripting', 'storage'],
-  host_permissions: ['http://127.0.0.1:8000/*'],
+  permissions: ['activeTab', 'scripting', 'storage', 'offscreen'],
+  host_permissions: ['http://127.0.0.1:8000/*', 'https://huggingface.co/*', 'https://*.hf.co/*'],
+  content_security_policy: {
+    extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+  },
   action: {
     default_title: 'Toggle Read2Me',
   },

@@ -1,13 +1,22 @@
 # Read2Me extension
 
-Chrome MV3 extension for Selection Reading: select text on a page, press the hotkey,
-hear speech from the local TTS server.
+Chrome MV3 extension for Continuous Reading and Selection Reading. Open the
+Mini-player’s voice panel to choose an engine. Chrome saves the choice locally.
 
-## Architecture (ADR-0002)
+- **Browser (Built-in)** is the default. On first use it downloads the timestamped
+  Kokoro-82M model and selected voice from Hugging Face into Cache Storage.
+  WebGPU uses fp32 (~326 MB) with a silent warmup. Without an adapter, WASM
+  uses q8 (~92 MB). The extension bundles the executable runtime.
+- **Local Server** uses the Python server at `http://127.0.0.1:8000`.
+  Run `make dev-server` from the repo root for this mode.
 
-- The **background service worker** owns all HTTP calls to `http://127.0.0.1:8000/tts`.
-- The **content script** receives raw WAV bytes and plays them with Web Audio
-  (`decodeAudioData`). It does **not** fetch localhost (page CSP cannot block the path).
+## Architecture
+
+The background service worker routes requests to the selected engine. In browser
+mode it creates an offscreen document on demand. The document queues requests
+for a dedicated worker and unloads the worker after five idle minutes. Both
+engines return WAV audio and word timings to the content script for playback and
+highlighting. See ADR-0002 for the original server architecture.
 
 ## Hotkey
 
@@ -43,34 +52,20 @@ Then in Chrome:
 
 Reload the extension (circular arrow on the card) after each rebuild.
 
-## Selection Reading demo (by ear)
+## Manual Chrome checks
 
-1. Start the local server from the repo root: `make dev-server`  
-   (or `make dev` — the Vite/CRXJS side is optional for this proof)
-2. Load the unpacked build as above (fresh `make build-extension` if you haven’t).
-3. Open any `http://` or `https://` page (not `chrome://`).
-4. Select a short non-empty span of English text.
-5. Press **Ctrl+Cmd+M** (macOS).
-6. **Expected:** you hear that selection spoken (default server voice `af_heart`).
-
-### Failure checks (optional)
-
-| Action | Expected on-page notice |
-|--------|-------------------------|
-| Hotkey with no / whitespace-only selection | “Nothing selected” (no `/tts` call) |
-| Stop the server, select text, hotkey | “TTS server unreachable” |
-
-## Manual proof checklist
-
-Print this list anytime with `make selection-proof` from the repo root.
-
-- [ ] `make setup` (or at least `setup-extension` + `setup-server`) has been run once
-- [ ] `make build-extension` completed without errors
-- [ ] Unpacked extension loaded from `apps/extension/dist` with no Chrome errors
-- [ ] `make dev-server` is running (`GET http://127.0.0.1:8000/health` → `{"ok":true}`)
-- [ ] Non-empty selection + **Ctrl+Cmd+M** produces audible speech
-- [ ] Empty selection + hotkey shows “Nothing selected”
-- [ ] (Optional) Server stopped + selection + hotkey shows “TTS server unreachable”
+1. Leave `make dev-server` stopped. Reload an article tab after loading the build.
+2. Open the voice panel, confirm **Browser (Built-in)** and preview a voice.
+   Check download progress, then listen for clear speech.
+3. Press Play. Check word highlights, automatic advancement across paragraphs,
+   pause, resume, speed changes and seeking.
+4. Select some text and press the selection hotkey. Check that only the selection
+   plays. An empty selection should show “Nothing selected”.
+5. Reload the extension and article. With networking disabled, repeat playback
+   using the same cached voice. Browser mode should make no localhost requests.
+6. Stop playback and select **Local Server**. Check the offline panel and switch
+   back to **Browser (Built-in)**. To verify server playback, start
+   `make dev-server`, select **Local Server** again and repeat step 3.
 
 ## Develop / test
 
