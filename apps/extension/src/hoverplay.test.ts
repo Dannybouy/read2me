@@ -44,3 +44,30 @@ it('stays visible crossing the gutter and toggles only the current paragraph', (
   expect(host.isConnected).toBe(false)
   vi.useRealTimers()
 })
+
+it('selects the matching run on mixed-content elements instead of overwriting with the last run', () => {
+  document.body.innerHTML = '<article><ol><li id="outer">Before<ol><li id="inner">Nested</li></ol>After</li></ol></article>'
+  const blocks = extractBlocks(document)
+  expect(blocks.map((b) => b.text)).toEqual(['Before', 'Nested', 'After'])
+
+  const start = vi.fn()
+  const hover = new HoverPlay(start, vi.fn())
+  hover.setBlocks(blocks)
+  hover.setEnabled(true)
+
+  const outer = document.getElementById('outer')!
+  const inner = document.getElementById('inner')!
+  const move = (el: Element, clientY = 0) =>
+    el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, composed: true, clientY }))
+
+  move(outer)
+  const button = document.querySelector('[data-read2me-ui="hoverplay"]')!.shadowRoot!.querySelector('button')!
+  button.click()
+  expect(start).toHaveBeenLastCalledWith(0)
+
+  move(inner)
+  button.click()
+  expect(start).toHaveBeenLastCalledWith(1)
+
+  hover.setEnabled(false)
+})

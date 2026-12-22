@@ -14,7 +14,7 @@ export function gutterPosition(rect: DOMRect, firstLine: DOMRect, width: number)
 export class HoverPlay {
   private readonly host: HTMLElement
   private readonly button: HTMLButtonElement
-  private readonly indices = new Map<Element, number>()
+  private readonly indices = new Map<Element, number[]>()
   private blocks: Block[] = []
   private index = -1
   private leaveTimer?: ReturnType<typeof setTimeout>
@@ -46,7 +46,11 @@ export class HoverPlay {
     this.hide()
     this.blocks = blocks
     this.indices.clear()
-    blocks.forEach((block, index) => this.indices.set(block.element, index))
+    blocks.forEach((block, index) => {
+      const list = this.indices.get(block.element)
+      if (list) list.push(index)
+      else this.indices.set(block.element, [index])
+    })
   }
 
   setEnabled(enabled: boolean): void {
@@ -80,7 +84,7 @@ export class HoverPlay {
       clearTimeout(this.leaveTimer)
       this.leaveTimer = undefined
       if (!target) return
-      const index = this.indices.get(target)!
+      const index = this.pickBlockIndex(this.indices.get(target)!, event.clientY)
       if (this.index === index) return
       this.index = index
       this.button.classList.toggle('dark', isDarkBackground(target))
@@ -89,6 +93,25 @@ export class HoverPlay {
     } else if (this.index >= 0 && !this.leaveTimer) {
       this.leaveTimer = setTimeout(this.hide, 180)
     }
+  }
+
+  private pickBlockIndex(candidates: number[], clientY: number): number {
+    if (candidates.length <= 1) return candidates[0] ?? -1
+    let bestIndex = candidates[0]!
+    let bestDistance = Number.POSITIVE_INFINITY
+    for (const idx of candidates) {
+      const block = this.blocks[idx]
+      if (!block) continue
+      const rect = createRangeForBlockSpan(block, 0, Math.min(1, block.text.length))?.getClientRects?.()[0]
+      if (!rect || (rect.width === 0 && rect.height === 0)) continue
+      const center = rect.top + rect.height / 2
+      const distance = Math.abs(clientY - center)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        bestIndex = idx
+      }
+    }
+    return bestIndex
   }
 
   private position = (): void => {

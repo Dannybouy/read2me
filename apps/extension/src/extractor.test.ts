@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isReadableArticle, createRangeForBlockSpan, extractBlocks, findBlockIndexForElement } from './extractor.ts'
 
 describe('extractBlocks', () => {
@@ -46,7 +46,7 @@ describe('extractBlocks', () => {
     ])
   })
 
-  it('does not double-read blockquotes or ordered list items containing inner paragraphs, and skips <ul>', () => {
+  it('does not double-read blockquotes or list items containing inner paragraphs, reads prose <ul>, and skips link/tag <ul>', () => {
     document.body.innerHTML = `
       <article>
         <blockquote>
@@ -57,7 +57,18 @@ describe('extractBlocks', () => {
           <li>Second plain numbered step in the article list.</li>
         </ol>
         <ul>
-          <li>Unordered bullet item should be skipped for now.</li>
+          <li>Fast</li>
+          <li>Private</li>
+          <li><a href="/kokoro">Kokoro-82M</a> runs local English synthesis right on your machine.</li>
+        </ul>
+        <ul class="tags">
+          <li>AI</li>
+          <li>TTS</li>
+        </ul>
+        <ul>
+          <li><a href="/related-1">Related Article One</a></li>
+          <li><a href="/related-2">Related Article Two</a></li>
+          <li><a href="/related-3">Related Article Three</a></li>
         </ul>
       </article>
     `
@@ -67,6 +78,9 @@ describe('extractBlocks', () => {
       'Quoted wisdom inside a paragraph should only be read once.',
       'First numbered step wrapped in a paragraph element with enough text.',
       'Second plain numbered step in the article list.',
+      'Fast',
+      'Private',
+      'Kokoro-82M runs local English synthesis right on your machine.',
     ])
   })
 
@@ -146,6 +160,194 @@ describe('extractBlocks', () => {
     expect(findBlockIndexForElement(blocks, link)).toBe(1)
     expect(findBlockIndexForElement(blocks, document.body)).toBe(-1)
   })
+
+  it('reads <summary> titles and open <details> bodies while skipping collapsed <details> bodies and nested articles', () => {
+    document.body.innerHTML = `
+      <article>
+        <h1>Frequently Asked Questions</h1>
+        <details open>
+          <summary>How does Read2Me work?</summary>
+          <p>It synthesizes readable blocks locally without leaving the page.</p>
+        </details>
+        <details open>
+          <summary>Does it handle unwrapped text?</summary>
+          Yes, direct text inside an open details element is read too.
+        </details>
+        <details>
+          <summary>What is hidden when collapsed?</summary>
+          Loose hidden text inside closed details.
+          <p>Collapsed paragraph should not be read while closed.</p>
+          <article>
+            <p>A nested article inside closed details must never win container selection or be read aloud.</p>
+          </article>
+        </details>
+      </article>
+    `
+
+    const blocks = extractBlocks(document)
+    expect(blocks.map((b) => b.text)).toEqual([
+      'Frequently Asked Questions',
+      'How does Read2Me work?',
+      'It synthesizes readable blocks locally without leaving the page.',
+      'Does it handle unwrapped text?',
+      'Yes, direct text inside an open details element is read too.',
+      'What is hidden when collapsed?',
+    ])
+  })
+
+  it('extracts <dl>, <dt>, and <dd> terms and definitions without double-reading inner paragraphs', () => {
+    document.body.innerHTML = `
+      <article>
+        <dl>
+          <dt>Continuous Reading</dt>
+          <dd>The core interaction where Read2Me advances automatically across readable blocks.</dd>
+          <dt>Block</dt>
+          <dd><p>A unit of readable content synthesized and highlighted as one piece.</p></dd>
+        </dl>
+      </article>
+    `
+
+    const blocks = extractBlocks(document)
+    expect(blocks.map((b) => b.text)).toEqual([
+      'Continuous Reading',
+      'The core interaction where Read2Me advances automatically across readable blocks.',
+      'Block',
+      'A unit of readable content synthesized and highlighted as one piece.',
+    ])
+  })
+
+  it('reads <blockquote> inside <figure> while skipping figure captions and photo credits', () => {
+    document.body.innerHTML = `
+      <article>
+        <figure>
+          <img src="/photo.jpg" alt="Photo" />
+          <p>Photo credit: Jane Doe</p>
+          <figcaption>An illustrative photo caption.</figcaption>
+        </figure>
+        <figure>
+          <blockquote>
+            <p>Good prose deserves to be heard clearly.</p>
+          </blockquote>
+          <figcaption>— Anonymous</figcaption>
+        </figure>
+      </article>
+    `
+
+    const blocks = extractBlocks(document)
+    expect(blocks.map((b) => b.text)).toEqual([
+      'Good prose deserves to be heard clearly.',
+    ])
+  })
+
+  it('preserves headings/sections with negative-sounding ids, <main><header><h1>, and <main> inside layout/form wrappers while blocking <aside><article>', () => {
+    document.body.innerHTML = `
+      <div class="layout has-sidebar">
+        <aside>
+          <article>
+            <p>Sidebar promo article with plenty of words that must never win selection or leak into main reading.</p>
+          </article>
+        </aside>
+        <form id="page-form">
+          <main>
+            <header>
+              <h1>Understanding Semantic Extraction</h1>
+            </header>
+            <section id="related-work">
+              <h2 id="related-work-heading" class="section-header">Related Work</h2>
+              <p>Earlier extractors dropped sections whose auto-generated anchor IDs matched negative keywords.</p>
+            </section>
+          </main>
+        </form>
+      </div>
+    `
+
+    const blocks = extractBlocks(document)
+    expect(blocks.map((b) => b.text)).toEqual([
+      'Understanding Semantic Extraction',
+      'Related Work',
+      'Earlier extractors dropped sections whose auto-generated anchor IDs matched negative keywords.',
+    ])
+  })
+
+  it('excludes inline SVG titles/text, supports WAI-ARIA button accordions, and keeps long 20px paragraphs', () => {
+    const longLargeProse =
+      'This is a legitimate twenty-pixel lead paragraph that easily exceeds two hundred and forty characters in length so that heading styling heuristics never accidentally discard long editorial prose blocks on modern typography-heavy publishing sites.'
+
+    document.body.innerHTML = `
+      <article>
+        <h3>
+          <button aria-expanded="false" aria-controls="panel-1">
+            Can accordion buttons be read?
+            <svg viewBox="0 0 10 10"><title>Chevron icon</title><text>v</text></svg>
+          </button>
+        </h3>
+        <div id="panel-1"><p>Collapsed ARIA panel body should stay hidden.</p></div>
+        <button>Share article</button>
+        <div style="font-size: 20px">${longLargeProse}</div>
+        <p><span style="display: block">One line</span><span style="display: block">Two line</span></p>
+        <callout-box style="display: block">Custom light-DOM prose elements with block display and enough readable words are discovered automatically.</callout-box>
+      </article>
+    `
+
+    const blocks = extractBlocks(document)
+    expect(blocks.map((b) => b.text)).toEqual([
+      'Can accordion buttons be read?',
+      longLargeProse,
+      'One line Two line',
+      'Custom light-DOM prose elements with block display and enough readable words are discovered automatically.',
+    ])
+  })
+
+  it('preserves reading order and target resolution for mixed inline/block list items', () => {
+    document.body.innerHTML = `
+      <article>
+        <ol>
+          <li id="outer">Before<ol><li id="inner">Nested</li></ol>After</li>
+        </ol>
+      </article>
+    `
+
+    const blocks = extractBlocks(document)
+    expect(blocks.map((b) => b.text)).toEqual(['Before', 'Nested', 'After'])
+
+    const outer = document.getElementById('outer')!
+    const inner = document.getElementById('inner')!
+    const afterText = outer.lastChild!
+
+    expect(findBlockIndexForElement(blocks, inner)).toBe(1)
+    expect(findBlockIndexForElement(blocks, afterText)).toBe(2)
+  })
+
+  it('caches getComputedStyle lookups to O(elements) on large articles', () => {
+    const paragraphs = Array.from(
+      { length: 100 },
+      (_, i) => `<p>Paragraph number ${i} has enough readable words to be scored and extracted cleanly.</p>`,
+    ).join('')
+    document.body.innerHTML = `<main><article>${paragraphs}</article></main>`
+
+    let styleCalls = 0
+    const origGetComputedStyle = window.getComputedStyle.bind(window)
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      styleCalls += 1
+      return origGetComputedStyle(el, pseudo)
+    })
+
+    try {
+      const blocks = extractBlocks(document)
+      expect(blocks).toHaveLength(100)
+      expect(styleCalls).toBeLessThan(150)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
+it('does not auto-dock on non-article card/bullet listings with many short items', () => {
+  const items = Array.from({ length: 40 }, (_, i) => `<li>Short dashboard item ${i} here</li>`).join('')
+  document.body.innerHTML = `<main><ul>${items}</ul></main>`
+  const blocks = extractBlocks(document)
+  expect(blocks.length).toBe(40)
+  expect(isReadableArticle(blocks)).toBe(false)
 })
 
 it('auto-docks only at three blocks and 180 words', () => {

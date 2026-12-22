@@ -38,56 +38,68 @@ function positionMark(el: HTMLElement, rect: DOMRect, x: number, y: number): voi
   el.style.height = `${rect.height + 2 * y}px`
 }
 
-function findScrollContainer(el: HTMLElement, doc: Document): HTMLElement {
-  const view = doc.defaultView
-  const viewportHeight = view?.innerHeight || doc.documentElement.clientHeight || 0
-  let cur: HTMLElement | null = el.parentElement
-  while (cur && cur !== doc.body && cur !== doc.documentElement) {
-    if (view && typeof view.getComputedStyle === 'function') {
-      const overflowY = view.getComputedStyle(cur).overflowY
-      const boundedToViewport = viewportHeight <= 0 || (cur.clientHeight > 0 && cur.clientHeight <= viewportHeight + 4)
-      if (
-        (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
-        boundedToViewport &&
-        cur.scrollHeight > cur.clientHeight + 4
-      ) {
-        return cur
-      }
-    }
-    cur = cur.parentElement
-  }
+function documentScroller(doc: Document): HTMLElement {
   return (doc.scrollingElement as HTMLElement | null) ?? doc.documentElement
 }
 
-function setScrollPosition(container: HTMLElement, doc: Document, top: number): void {
+function findScrollContainer(el: HTMLElement, doc: Document): HTMLElement {
   const view = doc.defaultView
-  const scrollingEl = doc.scrollingElement ?? doc.documentElement
-  const isDocScroll =
-    container === scrollingEl || container === doc.body || container === doc.documentElement
-  const smoothCss =
-    view && typeof view.getComputedStyle === 'function'
-      ? view.getComputedStyle(isDocScroll ? doc.documentElement : container).scrollBehavior === 'smooth'
-      : false
+  const viewportHeight = view?.innerHeight || doc.documentElement.clientHeight || 0
+  const root = documentScroller(doc)
+  // A run can be owned by the scrolling element itself (e.g. loose text in a div).
+  for (let cur: HTMLElement | null = el; cur && cur !== root && cur !== doc.documentElement; cur = cur.parentElement) {
+    if (!view || cur.clientHeight <= 0 || cur.scrollHeight <= cur.clientHeight + 4) continue
+    const style = view.getComputedStyle(cur)
+    if (!['auto', 'scroll', 'overlay'].includes(style.overflowY)) continue
+    // Chrome propagates body overflow to the viewport when html has visible overflow.
+    if (cur === doc.body && view.getComputedStyle(doc.documentElement).overflowY === 'visible') continue
+    // Ignore tall page wrappers with incidental overflow, but keep fixed reading panes.
+    if (viewportHeight && cur.clientHeight > viewportHeight + 4 && style.position !== 'fixed' &&
+        root.scrollHeight > root.clientHeight + 4) continue
+    return cur
+  }
+  return root
+}
 
-  if (smoothCss && isDocScroll && view && typeof view.scrollTo === 'function') {
-    view.scrollTo({ top, behavior: 'instant' as ScrollBehavior })
-    return
-  }
-  if (smoothCss && typeof container.scrollTo === 'function') {
-    container.scrollTo({ top, behavior: 'instant' as ScrollBehavior })
-    return
-  }
-  container.scrollTop = top
+function setScrollPosition(container: HTMLElement, doc: Document, top: number): void {
+  // We already animate each frame. Never start a second CSS smooth scroll.
+  const target = container === documentScroller(doc) ? doc.defaultView : container
+  if (target) target.scrollTo({ top, behavior: 'instant' })
+  else container.scrollTop = top
+}
+
+function revealScrollPane(pane: HTMLElement, doc: Document): void {
+  if (pane === documentScroller(doc)) return
+  const { top, bottom } = pane.getBoundingClientRect()
+  const height = doc.defaultView?.innerHeight ?? 0
+  const outside = top >= height || bottom <= 0
+  const clipped = pane.clientHeight <= height && (top < 0 || bottom > height)
+  if (outside || clipped) pane.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
 }
 
 function getViewportBounds(container: HTMLElement, doc: Document): { top: number; height: number } {
-  const scrollingEl = doc.scrollingElement ?? doc.documentElement
-  if (container === scrollingEl || container === doc.body || container === doc.documentElement) {
-    const height = doc.defaultView?.innerHeight || doc.documentElement.clientHeight || 0
-    return { top: 0, height }
+  const height = doc.defaultView?.innerHeight || doc.documentElement.clientHeight
+  if (container === documentScroller(doc)) return { top: 0, height }
+  const start = container.getBoundingClientRect().top + container.clientTop
+  // The outer page may still be animating the pane into view. Its internal
+  // scroll position is independent of where it sits in the window.
+  if (start >= height || start + container.clientHeight <= 0) {
+    return { top: start, height: Math.min(height, container.clientHeight) }
   }
-  const rect = container.getBoundingClientRect()
-  return { top: rect.top, height: rect.height }
+  const top = Math.max(0, start)
+  const bottom = Math.min(height, start + container.clientHeight)
+  return { top, height: bottom - top }
+}
+
+function blockTargetRect(block: Block, container: HTMLElement): DOMRect {
+  if (block.element === container ||
+      block.element.querySelector('p, div, ul, ol, li, dl, details, blockquote, section, article, h1, h2, h3, h4, h5, h6')) {
+    const runRect = createRangeForBlockSpan(block, 0, block.text.length)?.getBoundingClientRect?.()
+    if (runRect && (runRect.width > 0 || runRect.height > 0)) {
+      return runRect
+    }
+  }
+  return block.element.getBoundingClientRect()
 }
 
 function easeOutCubic(t: number): number {
@@ -111,6 +123,10 @@ export class PageHighlighter {
   private scrollAnimId: number | null = null
   private scrollTargetTop: number | null = null
   private userScrolledAway = false
+  private expectedScrollTop = 0
+  private manualScrollUntil = 0
+  private manualScrollDistance = 0
+  private followOnNextSnapshot = false
 
   constructor(doc: Document = document) {
     this.doc = doc
@@ -140,15 +156,27 @@ export class PageHighlighter {
     ) {
       return
     }
-    if (event.type === 'wheel' && 'deltaY' in event) {
-      const deltaY = Number((event as WheelEvent).deltaY)
-      if (Number.isFinite(deltaY) && deltaY !== 0 && Math.abs(deltaY) < 4) return
-    }
-    this.userScrolledAway = true
-    this.cancelScrollAnimation()
+    if (event instanceof WheelEvent && (event.ctrlKey || event.deltaY === 0)) return
+    // A wheel can hit a sidebar or a scroll limit. Only disengage if the reading
+    // pane actually moves independently of our animation during the gesture.
+    const now = performance.now()
+    if (now >= this.manualScrollUntil) this.manualScrollDistance = 0
+    this.manualScrollUntil = now + 250
   }
 
-  private scheduleLayout = (): void => {
+  private scheduleLayout = (event: Event): void => {
+    if (event.type === 'scroll' && this.container) {
+      const top = this.container.scrollTop
+      if (performance.now() < this.manualScrollUntil) {
+        // Ignore residual trackpad motion, but count small deltas in a deliberate gesture.
+        this.manualScrollDistance += top - this.expectedScrollTop
+        if (Math.abs(this.manualScrollDistance) >= 32) {
+          this.userScrolledAway = true
+          this.cancelScrollAnimation()
+        }
+      }
+      this.expectedScrollTop = top
+    }
     if (this.layoutFrame !== null || !this.word) return
     this.layoutFrame = requestAnimationFrame(() => {
       this.layoutFrame = null
@@ -160,8 +188,7 @@ export class PageHighlighter {
   private updateClip(): void {
     const view = this.doc.defaultView
     const host = this.root.host as HTMLElement
-    if (!view || !this.container || this.container === this.doc.scrollingElement ||
-        this.container === this.doc.documentElement) {
+    if (!view || !this.container || this.container === documentScroller(this.doc)) {
       host.style.clipPath = ''
       return
     }
@@ -180,6 +207,8 @@ export class PageHighlighter {
   /** Re-enable smooth follow-scrolling (e.g. when starting playback or clicking a block). */
   resetAutoScroll(): void {
     this.userScrolledAway = false
+    this.manualScrollUntil = 0
+    this.followOnNextSnapshot = true
   }
 
   /** Smoothly scroll the nearest scroll container so `rect` sits comfortably in the reading band. */
@@ -232,9 +261,10 @@ export class PageHighlighter {
         this.scrollTargetTop = null
         return
       }
-      const progress = Math.min(1, (now - startTime) / durationMs)
+      const progress = Math.max(0, Math.min(1, (now - startTime) / durationMs))
       const nextTop = startScrollTop + (targetScrollTop - startScrollTop) * easeOutCubic(progress)
       setScrollPosition(container, this.doc, nextTop)
+      this.expectedScrollTop = container.scrollTop
       if (progress < 1) {
         this.scrollAnimId = requestAnimationFrame(step)
       } else {
@@ -251,10 +281,12 @@ export class PageHighlighter {
       if (this.block) this.clear()
       return
     }
-    if (block !== this.block) {
+    const entering = block !== this.block
+    if (entering) {
       this.clear()
       this.block = block
       this.container = findScrollContainer(block.element, this.doc)
+      this.expectedScrollTop = this.container.scrollTop
       this.updateClip()
       this.layer.classList.toggle('dark', isDarkBackground(block.element))
       this.doc.documentElement.append(this.root.host)
@@ -263,8 +295,13 @@ export class PageHighlighter {
       view?.addEventListener('touchmove', this.manualScroll, { passive: true })
       view?.addEventListener('scroll', this.scheduleLayout, true)
       view?.addEventListener('resize', this.scheduleLayout)
-      this.smoothScrollIfNeeded(block.element.getBoundingClientRect())
     }
+    if ((entering || this.followOnNextSnapshot) && this.container && !this.userScrolledAway) {
+      revealScrollPane(this.container, this.doc)
+      const current = !entering && this.word === word ? boxes(this.wordRange)[0] : undefined
+      this.smoothScrollIfNeeded(current ?? blockTargetRect(block, this.container))
+    }
+    this.followOnNextSnapshot = false
     if (this.word === word) return
     this.word = word
     this.wordRange = word ? createRangeForBlockSpan(block, word.charStart, word.charEnd) : null
@@ -309,6 +346,8 @@ export class PageHighlighter {
     view?.removeEventListener('touchmove', this.manualScroll)
     view?.removeEventListener('scroll', this.scheduleLayout, true)
     view?.removeEventListener('resize', this.scheduleLayout)
+    this.manualScrollUntil = 0
+    this.followOnNextSnapshot = false
     this.block = null
     this.container = null
     this.word = null
