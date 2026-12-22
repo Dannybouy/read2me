@@ -82,6 +82,14 @@ button:where(:not(:disabled)):hover, button[aria-expanded=true] { background:var
 h3 { margin:0; font-size:15px; letter-spacing:-.25px }
 small { opacity:.72; font-size:11px; font-weight:450 }
 .presets { gap:3px }
+.engines { margin-bottom:10px }
+.engine-progress {
+  position:absolute; bottom:68px; left:50%; transform:translateX(-50%);
+  white-space:nowrap; padding:7px 12px; border-radius:16px; font-size:12px;
+  background:var(--r2m-face); border:1px solid var(--r2m-edge); box-shadow:var(--r2m-shadow);
+}
+.panel:not([hidden]) + .engine-progress { bottom:-26px; padding:3px 10px }
+
 .presets button { height:32px; flex:1; font-size:12px; background:var(--r2m-soft) }
 .steps,.sample { margin-top:12px; border-top:1px solid var(--r2m-edge); padding-top:12px }
 .steps button { width:40px; height:32px; border:1px solid var(--r2m-edge); font-size:20px }

@@ -12,8 +12,9 @@ export const DEFAULT_VOICES: VoiceInfo[] = [
   { id: 'am_puck', name: 'Puck', description: 'Lively · US Male' },
 ]
 
-export type Settings = { voice: string; speed: number }
-export const DEFAULT_SETTINGS: Settings = { voice: 'af_heart', speed: 1 }
+export type EngineMode = 'browser' | 'server'
+export type Settings = { voice: string; speed: number; engineMode: EngineMode }
+export const DEFAULT_SETTINGS: Settings = { voice: 'af_heart', speed: 1, engineMode: 'browser' }
 let memory = { ...DEFAULT_SETTINGS }
 
 export function normalizeSpeed(speed: number): number {
@@ -24,8 +25,9 @@ export async function loadSettings(): Promise<Settings> {
   try {
     const stored = await globalThis.chrome?.storage?.local?.get(DEFAULT_SETTINGS)
     if (stored) {
-      const { voice, speed } = stored
+      const { voice, speed, engineMode } = stored
       memory = {
+        engineMode: engineMode === 'server' ? 'server' : 'browser',
         voice: typeof voice === 'string' && voice.trim() ? voice : DEFAULT_SETTINGS.voice,
         speed: typeof speed === 'number' ? normalizeSpeed(speed) : 1,
       }
@@ -34,8 +36,8 @@ export async function loadSettings(): Promise<Settings> {
   return { ...memory }
 }
 
-export async function saveSettings({ voice, speed }: Settings): Promise<void> {
-  memory = { voice, speed: normalizeSpeed(speed) }
+export async function saveSettings({ voice, speed, engineMode }: Settings): Promise<void> {
+  memory = { voice, engineMode, speed: normalizeSpeed(speed) }
   try {
     await globalThis.chrome?.storage?.local?.set(memory)
   } catch { /* In-memory fallback. */ }

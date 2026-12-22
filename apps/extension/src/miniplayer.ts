@@ -2,7 +2,7 @@ import { icon } from './icons.ts'
 import type { VoiceInfo } from './messages.ts'
 import css from './miniplayer.css?inline'
 import { isReading, type PlaybackSnapshot } from './playback.ts'
-import { DEFAULT_VOICES, VOICE_SAMPLE_TEXT } from './settings.ts'
+import { DEFAULT_VOICES, VOICE_SAMPLE_TEXT, type EngineMode } from './settings.ts'
 import { createSurface, isDarkBackground } from './surface.ts'
 
 type Actions = {
@@ -12,6 +12,7 @@ type Actions = {
   seek(seconds: number): void
   setSpeed(speed: number): void
   setVoice(voice: string): void
+  setEngineMode(mode: EngineMode): void
   loadVoices(): Promise<VoiceInfo[]>
   preview(voice: string, ended: () => void): Promise<void>
   stopPreview(): void
@@ -63,6 +64,7 @@ export class MiniPlayer {
           <button class="close extra" aria-label="Dismiss player">${icon('close')}</button>
         </div>
         <section class="panel" hidden></section>
+        <div class="engine-progress" role="status" hidden></div>
       </div>`
     this.stage = this.root.querySelector('.stage')!
     this.panel = this.root.querySelector('.panel')!
@@ -123,6 +125,7 @@ export class MiniPlayer {
     if (active && (this.current === 'voice' || this.current === 'offline')) this.closePanel()
     if (!active && this.current === 'lock') this.closePanel()
     if (previous?.status !== status) {
+      this.progress('')
       this.stage.classList.toggle('active', active)
       const loading = status === 'loading'
       const playing = status === 'playing'
@@ -145,6 +148,14 @@ export class MiniPlayer {
       this.listen.textContent = label ? '· ' + label : ''
     }
     if (this.current === 'speed' && (timeChanged || previous?.speed !== speed)) this.updateSpeed()
+  }
+
+  progress(status: string): void {
+    const notice = this.root.querySelector<HTMLElement>('.engine-progress')!
+    const visible = this.snapshot?.engineMode === 'browser' &&
+      (this.snapshot.status === 'loading' || this.previewButton)
+    notice.textContent = visible ? status : ''
+    notice.hidden = !notice.textContent
   }
 
   private updateVoice(): void {
@@ -228,25 +239,46 @@ export class MiniPlayer {
     }
   }
 
+  private switchEngine(mode: EngineMode): void {
+    this.closePanel()
+    this.catalog = undefined
+    this.voices = DEFAULT_VOICES
+    this.actions.setEngineMode(mode)
+    if (mode === 'browser' && !this.voices.some(v => v.id === this.snapshot.voice)) {
+      this.actions.setVoice(this.voices[0].id)
+    }
+    this.updateVoice()
+    void this.openVoices()
+  }
+
   private async openVoices(fallback = false): Promise<void> {
     this.open('voice', `
       <div class="panel-head"><h3>Voice</h3><small>Kokoro · English (US)</small></div>
+      <div class="presets engines" role="group" aria-label="Speech engine">
+        <button data-engine="browser">Browser (Built-in)</button>
+        <button data-engine="server">Local Server</button>
+      </div>
       <div class="rows"></div><div class="sample">${VOICE_SAMPLE_TEXT}</div>`)
+    for (const mode of ['browser', 'server'] as const) {
+      const button = this.button(`[data-engine="${mode}"]`)
+      const selected = mode === this.snapshot.engineMode
+      button.classList.toggle('choice', selected)
+      button.setAttribute('aria-pressed', String(selected))
+      if (!selected) button.onclick = () => this.switchEngine(mode)
+    }
     const revision = this.revision
     if (!fallback) {
       try {
-        this.catalog ??= this.actions.loadVoices().catch(error => {
-          this.catalog = undefined
-          throw error
-        })
+        this.catalog ??= this.actions.loadVoices()
         const voices = await this.catalog
         if (revision !== this.revision) return
         this.voices = voices
         this.updateVoice()
       } catch (error) {
         if (revision !== this.revision) return
+        this.catalog = undefined
         if (isOffline(error)) {
-          this.offline(() => void this.openVoices(), true)
+          this.offline(() => void this.openVoices())
           return
         }
       }
@@ -279,6 +311,7 @@ export class MiniPlayer {
     const button = this.previewButton
     if (!button) return
     this.previewButton = undefined
+    this.progress('')
     this.actions.stopPreview()
     button.classList.remove('playing')
     button.innerHTML = icon('play')
@@ -310,16 +343,20 @@ export class MiniPlayer {
             .find(el => el.dataset.voice === id)
           retry?.click()
         })
-      } else this.actions.notice('Voice preview failed')
+      } else {
+        const message = this.snapshot.engineMode === 'browser' && error instanceof Error
+          ? error.message : 'Voice preview failed'
+        this.actions.notice(message)
+      }
     }
   }
 
-  offline(retry: () => void, allowFallback = false): void {
+  offline(retry: () => void): void {
     this.open('offline', `
       <div class="message">${icon('offline')}Local TTS server offline</div>
       <div class="actions"><button class="copy">${icon('copy')}make dev-server</button>
         <button class="choice">Retry</button></div>
-      ${allowFallback ? '<button class="fallback">Use built-in voices</button>' : ''}`)
+      <button class="fallback">Switch to Browser (Built-in)</button>`)
     const copy = this.button('.copy')
     copy.onclick = async () => {
       try {
@@ -329,7 +366,7 @@ export class MiniPlayer {
         this.actions.notice('Run make dev-server in your terminal')
       }
     }
-    if (allowFallback) this.button('.fallback').onclick = () => void this.openVoices(true)
+    this.button('.fallback').onclick = () => this.switchEngine('browser')
     this.button('.choice').onclick = () => {
       this.closePanel()
       retry()

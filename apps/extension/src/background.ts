@@ -1,4 +1,10 @@
 import {
+  type FetchVoicesRequest,
+  type OffscreenRequest,
+  type SynthesizeRequest,
+  isEngineProgress,
+  isSynthesizeError,
+  isSynthesizeResult,
   fetchVoicesError,
   fetchVoicesResult,
   isFetchVoicesRequest,
@@ -17,6 +23,7 @@ import {
   SynthesisFailedError,
   synthesizeSelectionWithTimings,
 } from './tts.ts'
+import { DEFAULT_SETTINGS, DEFAULT_VOICES, loadSettings } from './settings.ts'
 
 export const SPEAK_SELECTION_COMMAND = 'speak-selection'
 
@@ -75,32 +82,70 @@ chrome.commands.onCommand.addListener((command) => {
   if (command === 'toggle-play-pause') void sendToActiveTab(togglePlayPauseCommand())
 })
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  // TEMPORARY DEBUG TRANSCRIPT (safe to delete later)
+let creating: Promise<void> | undefined
+
+async function ensureOffscreen(): Promise<void> {
+  const url = chrome.runtime.getURL('offscreen.html')
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+    documentUrls: [url],
+  })
+  if (!contexts.length) {
+    await chrome.offscreen.createDocument({
+      url,
+      reasons: [chrome.offscreen.Reason.WORKERS],
+      justification: 'Run the local Kokoro speech model in a dedicated worker',
+    })
+  }
+}
+
+async function route(message: FetchVoicesRequest | SynthesizeRequest, tabId?: number) {
+  const engine = message.engineMode ?? (await loadSettings()).engineMode
+  if (isFetchVoicesRequest(message)) {
+    if (engine === 'browser') return fetchVoicesResult(DEFAULT_SETTINGS.voice, DEFAULT_VOICES)
+    const { defaultVoice, voices } = await fetchVoices()
+    return fetchVoicesResult(defaultVoice, voices)
+  }
+
+  if (engine === 'server') {
+    const { audio, timings } = await synthesizeSelectionWithTimings(message.text, {
+      voice: message.voice, speed: message.speed,
+    })
+    return synthesizeResult(audio, timings)
+  }
+
+  creating ??= ensureOffscreen().finally(() => { creating = undefined })
+  await creating
+  const response: unknown = await chrome.runtime.sendMessage({
+    type: 'offscreen-synthesize', request: message, tabId,
+  } satisfies OffscreenRequest)
+  if (isSynthesizeResult(response) || isSynthesizeError(response)) return response
+  return synthesizeError('synthesis-failed', 'Browser engine unavailable')
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (isEngineProgress(message)) {
+    if (sender.url === chrome.runtime.getURL('offscreen.html')) {
+      void chrome.tabs.sendMessage(message.tabId, message).catch(() => {})
+    }
+    return
+  }
+
   if (isDebugWordMessage(message)) {
-    void sendDebugWord({
-      word: message.word,
-      newBlock: message.newBlock,
-      done: message.done,
+    void loadSettings().then(({ engineMode }) => {
+      if (engineMode === 'server') void sendDebugWord(message)
     })
     return
   }
 
   if (!isFetchVoicesRequest(message) && !isSynthesizeRequest(message)) return
 
-  const voices = isFetchVoicesRequest(message)
-  const result = voices
-    ? fetchVoices().then(({ defaultVoice, voices }) => fetchVoicesResult(defaultVoice, voices))
-    : synthesizeSelectionWithTimings(message.text, {
-        voice: message.voice,
-        speed: message.speed,
-      }).then(({ audio, timings }) => synthesizeResult(audio, timings))
-
-  result.then(sendResponse, (error: unknown) => {
-    const buildError = voices ? fetchVoicesError : synthesizeError
+  route(message, sender.tab?.id).then(sendResponse, (error: unknown) => {
+    const buildError = isFetchVoicesRequest(message) ? fetchVoicesError : synthesizeError
     if (error instanceof ServerUnreachableError || error instanceof SynthesisFailedError) {
       sendResponse(buildError(error.kind, error.message))
     } else {
+      console.error('Read2Me engine failed', error)
       sendResponse(buildError('synthesis-failed'))
     }
   })

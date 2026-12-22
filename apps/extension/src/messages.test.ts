@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isEngineProgress, isOffscreenRequest,
   fetchVoicesError, fetchVoicesRequest, fetchVoicesResult,
   isFetchVoicesError, isFetchVoicesRequest, isFetchVoicesResult,
   isTogglePlayPauseCommand, togglePlayPauseCommand,
@@ -106,4 +107,18 @@ describe('voice catalog and playback messages', () => {
     expect(isFetchVoicesError(fetchVoicesError('server-unreachable'))).toBe(true)
     expect(isFetchVoicesError(result)).toBe(false)
   })
+})
+
+it('separates offscreen requests and progress from public speech requests', () => {
+  const request = synthesizeRequest('hi', { engineMode: 'browser' })
+  const offscreen = { type: 'offscreen-synthesize', request, tabId: 7 }
+  expect(isOffscreenRequest(offscreen)).toBe(true)
+  expect(isSynthesizeRequest(offscreen)).toBe(false)
+  expect(isOffscreenRequest(request)).toBe(false)
+  expect(isOffscreenRequest({ ...offscreen, request: { ...request, speed: -1 } })).toBe(false)
+  expect(isSynthesizeRequest({ ...request, engineMode: 'cloud' })).toBe(false)
+  expect(isFetchVoicesRequest({ type: 'fetch-voices', engineMode: 0 })).toBe(false)
+  const progress = { type: 'engine-progress', status: 'Loading', tabId: 7 }
+  expect(isEngineProgress(progress)).toBe(true)
+  expect(isEngineProgress({ ...progress, tabId: '7' })).toBe(false)
 })

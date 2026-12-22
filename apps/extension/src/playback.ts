@@ -1,5 +1,5 @@
 import { chunkText, type ChunkOptions } from './chunker.ts'
-import { DEFAULT_SETTINGS, normalizeSpeed, VOICE_SAMPLE_TEXT, type Settings } from './settings.ts'
+import { DEFAULT_SETTINGS, normalizeSpeed, VOICE_SAMPLE_TEXT, type EngineMode, type Settings } from './settings.ts'
 import type { SynthesizeErrorKind, WordTiming } from './messages.ts'
 
 export type PlayableItem = {
@@ -379,7 +379,7 @@ export class PlaybackController {
   }
 
   private key(entry: QueueEntry): string {
-    return `${this.snapshot.voice}|${this.snapshot.speed.toFixed(2)}|${entry.text}`
+    return `${this.snapshot.engineMode}|${this.snapshot.voice}|${this.snapshot.speed.toFixed(2)}|${entry.text}`
   }
 
   private duration(index: number): number {
@@ -577,6 +577,10 @@ export class PlaybackController {
     }
 
     this.emit()
+  }
+
+  setEngineMode(engineMode: EngineMode): void {
+    if (!isReading(this.snapshot.status)) this.updateSnapshot({ engineMode })
   }
 
   setVoice(voice: string): void {
@@ -780,8 +784,8 @@ export class PlaybackController {
     this.itemFirstQueueIndex.clear()
     this.cursor = 0
     this.lastAnnouncedItemIndex = -1
-    const { voice, speed } = this.snapshot
-    this.snapshot = { ...INITIAL_SNAPSHOT, voice, speed }
+    const { voice, speed, engineMode } = this.snapshot
+    this.snapshot = { ...INITIAL_SNAPSHOT, voice, speed, engineMode }
     this.emit()
   }
 
@@ -805,8 +809,8 @@ export class PlaybackController {
     const existing = this.inflight.get(key)
     if (existing) return existing
 
-    const { voice, speed } = this.snapshot
-    const promise = this.synthesize(entry.text, { voice, speed }).then((raw) => {
+    const { voice, speed, engineMode } = this.snapshot
+    const promise = this.synthesize(entry.text, { voice, speed, engineMode }).then((raw) => {
       const synthesized = normalizeSynthOutput(raw)
       if (this.maxCacheEntries > 0) {
         this.audioCache.set(key, synthesized)
@@ -992,15 +996,16 @@ export class VoicePreview {
     }
   }
 
-  async play(voice: string, ended: () => void): Promise<void> {
+  async play(voice: string, ended: () => void, engineMode = DEFAULT_SETTINGS.engineMode): Promise<void> {
     this.stop()
     const session = this.session
     const ctx = this.ctx ??= this.createContext()
     if (ctx.state === 'suspended') await ctx.resume()
-    let audio = this.cache.get(voice)
+    const key = `${engineMode}|${voice}`
+    let audio = this.cache.get(key)
     if (!audio) {
-      audio = normalizeSynthOutput(await this.synthesize(VOICE_SAMPLE_TEXT, { voice, speed: 1 })).audio
-      this.cache.set(voice, audio)
+      audio = normalizeSynthOutput(await this.synthesize(VOICE_SAMPLE_TEXT, { voice, speed: 1, engineMode })).audio
+      this.cache.set(key, audio)
     }
     if (session !== this.session) return
     const buffer = await ctx.decodeAudioData(audio.slice(0))

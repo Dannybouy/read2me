@@ -3,14 +3,21 @@ import { loadSettings, saveSettings } from './settings.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('loads and saves only voice and speed and falls back to memory without storage', async () => {
-  const local = { get: vi.fn().mockResolvedValue({ voice: 'af_bella', speed: 1.3 }), set: vi.fn() }
+it.each([undefined, 'invalid', 'browser', 'server'])('loads engine preference %s', async engineMode => {
+  const local = { get: async () => ({ voice: 'af_bella', speed: 1.3, engineMode }) }
   vi.stubGlobal('chrome', { storage: { local } })
-  expect(await loadSettings()).toEqual({ voice: 'af_bella', speed: 1.3 })
-  const settings = { voice: 'am_michael', speed: 2.2, status: 'playing' }
-  await saveSettings(settings)
-  expect(local.set).toHaveBeenCalledWith({ voice: 'am_michael', speed: 2.2 })
+  expect(await loadSettings()).toEqual({
+    voice: 'af_bella', speed: 1.3, engineMode: engineMode === 'server' ? 'server' : 'browser',
+  })
+})
+
+it('persists only settings and retains the engine without storage', async () => {
+  const local = { set: vi.fn() }
+  vi.stubGlobal('chrome', { storage: { local } })
+  const settings = { voice: 'am_michael', speed: 2.2, engineMode: 'server' } as const
+  await saveSettings({ ...settings, ...{ status: 'playing' } })
+  expect(local.set).toHaveBeenCalledWith(settings)
   vi.stubGlobal('chrome', undefined)
-  await saveSettings({ voice: 'af_heart', speed: 0.3 })
-  expect(await loadSettings()).toEqual({ voice: 'af_heart', speed: 0.5 })
+  await saveSettings({ voice: 'af_heart', speed: 0.3, engineMode: 'browser' })
+  expect(await loadSettings()).toEqual({ voice: 'af_heart', speed: 0.5, engineMode: 'browser' })
 })

@@ -9,7 +9,7 @@ function mount() {
   const idle = new PlaybackController({ synthesize: vi.fn() }).getSnapshot()
   const actions = {
     toggle: vi.fn(), close: vi.fn(() => player.hide()), stop: vi.fn(() => player.render(idle, 240)),
-    setSpeed: vi.fn(), setVoice: vi.fn(), seek: vi.fn(), notice: vi.fn(),
+    setSpeed: vi.fn(), setEngineMode: vi.fn(), setVoice: vi.fn(), seek: vi.fn(), notice: vi.fn(),
     preview: vi.fn(async () => {}), stopPreview: vi.fn(),
     loadVoices: vi.fn(async () => DEFAULT_VOICES),
   }
@@ -110,4 +110,28 @@ it('shows offline actions and retries the failed catalog and sample separately',
   await vi.waitFor(() => expect(root.querySelector('.copy')).toBeTruthy())
   button('.choice').click()
   await vi.waitFor(() => expect(actions.preview).toHaveBeenCalledTimes(2))
+})
+
+it('changes engines, refreshes the catalog and offers a way back when offline', async () => {
+  const { root, actions, button, idle } = mount()
+  actions.setEngineMode.mockImplementation(engineMode => player.render({ ...idle, engineMode }, 240))
+  button('.voice').click()
+  expect(button('[data-engine="browser"]').getAttribute('aria-pressed')).toBe('true')
+  actions.loadVoices.mockRejectedValueOnce({ kind: 'server-unreachable' })
+  button('[data-engine="server"]').click()
+  await vi.waitFor(() => expect(root.querySelector('.fallback')).toBeTruthy())
+  expect(actions.setEngineMode).toHaveBeenCalledWith('server')
+  button('.fallback').click()
+  expect(actions.setEngineMode).toHaveBeenLastCalledWith('browser')
+  await vi.waitFor(() => expect(root.querySelectorAll('.pick')).toHaveLength(7))
+  expect(actions.loadVoices).toHaveBeenCalledTimes(3)
+})
+
+it('displays download status only while waiting for speech', () => {
+  const { idle, root } = mount()
+  player.render({ ...idle, status: 'loading' }, 240)
+  player.progress('Loading Kokoro · 32 MB')
+  expect(root.querySelector('.engine-progress')?.textContent).toContain('32 MB')
+  player.render({ ...idle, status: 'playing' }, 240)
+  expect(root.querySelector('.engine-progress')?.hasAttribute('hidden')).toBe(true)
 })
